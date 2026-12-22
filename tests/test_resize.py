@@ -3,10 +3,14 @@ Runs the progress bars in a pseudo terminal and resizes it: the redraw must not 
 It relies on rich private attributes, so run it after each rich update: uv run python tests/test_resize.py
 """
 
+import fcntl
 import importlib.util
 import os
+import pty
 import signal
+import struct
 import sys
+import termios
 import time
 from pathlib import Path
 
@@ -37,14 +41,10 @@ def child() -> None:
 
 
 def main() -> None:
-    import fcntl
-    import pty
-    import struct
-    import termios
-
     pid, fd = pty.fork()
     if pid == 0:
-        os.execv(sys.executable, [sys.executable, __file__, "child"])
+        # A fresh interpreter, so rich sees the pseudo terminal
+        os.execv(sys.executable, [sys.executable, __file__, "child"])  # noqa: S606
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 60, 0, 0))
     out = b""
     while True:

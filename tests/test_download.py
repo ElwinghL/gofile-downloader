@@ -13,9 +13,10 @@ import re
 import tempfile
 import threading
 import time
-from collections import namedtuple
+from collections.abc import Callable
 from pathlib import Path
 from threading import Event
+from typing import Any, NamedTuple
 
 from requests import Session
 
@@ -28,17 +29,18 @@ gd.ADAPT_INTERVAL = 0.3
 logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
 
 data = os.urandom(6 * 1024**2 + 3)
-good = hashlib.md5(data).hexdigest()
+good = hashlib.md5(data, usedforsecurity=False).hexdigest()
 server = {"slow": 0.0, "drops": 0}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, *_):
-        pass
+    def log_message(self, *_: object) -> None:
+        """Keep the test output quiet."""
 
-    def do_GET(self):
+    def do_GET(self) -> None:
+        """Serve `data`, whole or the asked range."""
         m = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
         a, b = (int(m[1]), int(m[2]) if m[2] else len(data) - 1) if m else (0, len(data) - 1)
         self.send_response(206 if m else 200)
@@ -69,17 +71,18 @@ url = f"http://127.0.0.1:{srv.server_port}/f"
 out = Path(tempfile.mkdtemp())
 
 
-def downloader(conns=1, stop=None, link=url):
-    return gd.Downloader(out, False, 2, 3, 5, 64 * 1024, stop or Event(), Session(), link, None, conns)
+def downloader(conns: int = 1, stop: Event | None = None, link: str = url) -> Any:  # noqa: ANN401 - gd is loaded at runtime
+    settings = gd.Settings(out, 2, 3, 5, 64 * 1024, conns, stop or Event(), Session())
+    return gd.Downloader(settings, link)
 
 
-def dl(conns, name, md5=None, size=None, stop=None):
+def dl(conns: int, name: str, md5: str | None = None, size: int | None = None, stop: Event | None = None) -> Any:  # noqa: ANN401 - gd is loaded at runtime
     d = downloader(conns, stop)
     d._download_content({"path": out, "filename": name, "link": url, "md5": md5, "size": size})
     return d
 
 
-def leftovers():
+def leftovers() -> list[Path]:
     return list(out.glob("*.mpart*")) + list(out.glob("*.part"))
 
 
@@ -124,7 +127,13 @@ server["slow"] = 0.0
 
 # The disk check counts the space the .mpart already holds
 real_disk_usage = gd.disk_usage
-gd.disk_usage = lambda _: namedtuple("usage", "free")(1)
+
+
+class Usage(NamedTuple):
+    free: int
+
+
+gd.disk_usage = lambda _: Usage(1)
 dl(1, "nospace.bin", good, len(data))
 assert not (out / "nospace.bin").exists(), "downloaded without free space"
 # GF_CONNECTIONS_PER_FILE=1 still resumes a started segmented download
@@ -132,8 +141,13 @@ assert dl(1, "resume.bin", good, len(data))._ok and (out / "resume.bin").read_by
 gd.disk_usage = real_disk_usage
 assert not leftovers(), leftovers()
 
+
 # Two remote folders with the same name are kept apart
-Fake = namedtuple("Fake", "status_code json")
+class Fake(NamedTuple):
+    status_code: int
+    json: Callable[[], dict[str, Any]]
+
+
 tree = {
     "root": {
         "type": "folder",
@@ -152,7 +166,7 @@ assert paths == ["root/X(1)/a.txt", "root/X/a.txt"], paths
 # The content id is found despite a trailing slash or a query string
 seen = []
 d = downloader(link="https://gofile.io/d/abc123/?x=1")
-d._build_content_tree_structure = lambda parent, content_id, password: seen.append(content_id)
+d._build_content_tree_structure = lambda _parent, content_id, _password: seen.append(content_id)
 d.run()
 assert seen == ["abc123"], seen
 
@@ -161,10 +175,10 @@ calls = []
 
 
 class FakeDownloader:
-    def __init__(self, *args):
-        calls.append((args[8], args[9]))
+    def __init__(self, _settings: object, link: str, password: str | None = None, **_: object) -> None:
+        calls.append((link, password))
 
-    def run(self):
+    def run(self) -> bool:
         return True
 
 

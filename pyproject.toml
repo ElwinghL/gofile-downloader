@@ -17,3 +17,16 @@ dev = [
 [tool.ruff]
 # The code already uses lines up to 120 characters
 line-length = 120
+
+[tool.ruff.lint]
+# Every rule, minus the ones that conflict with each other or with ruff format
+select = ["ALL"]
+ignore = [
+    "COM812", "ISC001",  # conflict with ruff format
+    "D203", "D213",      # incompatible with D211 and D212
+    "CPY001",            # LICENSE covers the repo, no notice in each file
+]
+
+[tool.ruff.lint.per-file-ignores]
+# The tests are plain scripts: assert, prints, private access and fixtures values are their job
+"tests/*" = ["S101", "T201", "SLF001", "PLR2004", "INP001", "PT018", "D"]
