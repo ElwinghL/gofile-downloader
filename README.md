@@ -44,13 +44,13 @@ https://gofile.io/d/contentid4
 uv run gofile-downloader.py my-urls.txt
 ```
 
-If you specify a password, this password will be used for ALL urls provided in the text file:
+If you specify a password, it is used for every url of the text file that has no password of its own:
 
 ```
 uv run gofile-downloader.py my-urls.txt password
 ```
 
-It's possible to provide per link password, just don't pass the password altogether, provide the password in the text file separated by a space.
+It's possible to provide per link password, separated from the url by spaces; it wins over the global password. Blank lines and lines starting with `#` are skipped.
 
 ```
 https://gofile.io/d/contentid1 password1

@@ -129,7 +129,11 @@ def load_env_file(path: Path) -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.removeprefix("export ").split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+        value = value.strip()
+        # Only a matching pair of quotes is removed, like dl.sh does
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        os.environ.setdefault(key.strip(), value)
 
 
 def _print(msg: str, error: bool = False) -> None:
@@ -253,15 +257,14 @@ class Downloader:
         :return: True if every file was downloaded.
         """
 
-        try:
-            if not self._url.split("/")[-2] == "d":
-                log.error(f"The url probably doesn't have an id in it: {self._url}")
-                return False
+        # Ignores a trailing slash, a query string and a fragment
+        parts: list[str] = urlparse(self._url).path.rstrip("/").split("/")
 
-            content_id: str = self._url.split("/")[-1]
-        except IndexError:
-            log.error(f"{self._url} doesn't seem a valid url")
+        if len(parts) < 2 or parts[-2] != "d":
+            log.error(f"The url probably doesn't have an id in it: {self._url}")
             return False
+
+        content_id: str = parts[-1]
 
         # The id becomes a directory name
         if not content_id.isalnum():
@@ -360,7 +363,7 @@ class Downloader:
 
         try:
             dirname.rmdir()
-        except:
+        except OSError:
             pass
 
 
@@ -381,19 +384,23 @@ class Downloader:
             return
 
         tmp_file: Path = filepath.with_name(filepath.name + ".part")
+        mpart_file: Path = filepath.with_name(filepath.name + ".mpart")
         url: str = cast(str, file_info["link"])
         headers: dict[str, str] = {}
 
         # shortcut: files downloading at the same time each see the same free space, the segmented
         # download reserves its space with fallocate, the single connection one can still fill the disk.
         size: int | None = file_info.get("size")
-        part: int = tmp_file.stat().st_size if tmp_file.is_file() else 0
+        # A ".mpart" already holds the space of the whole file
+        part: int = sum(p.stat().st_size for p in (tmp_file, mpart_file) if p.is_file())
         if size and disk_usage(filepath.parent).free < size - part:
             log.error(f"Not enough disk space for {filepath.name} ({size} bytes)")
             return
 
-        # A ".part" file comes from a single connection download, let it resume that way.
-        if self._connections_per_file > 1 and not tmp_file.is_file():
+        # A ".part" file comes from a single connection download, let it resume that way,
+        # and a started segmented download resumes as one even with GF_CONNECTIONS_PER_FILE=1.
+        started: bool = mpart_file.with_name(mpart_file.name + ".json").is_file()
+        if (self._connections_per_file > 1 or started) and not tmp_file.is_file():
             try:
                 if self._segmented_download(file_info):
                     return
@@ -416,13 +423,21 @@ class Downloader:
                     headers,
                     part_size
                 )
-            except Timeout:
-                log.debug(f"Timeout ({attempt}/{self._number_retries}) while downloading {filepath.name}")
+            except RequestException as e:
+                # A drop in the middle of the transfer raises ConnectionError, not Timeout
+                log.debug(f"Attempt {attempt}/{self._number_retries} failed for {filepath.name}: {e}")
+                if self._stop_event.wait(min(2 ** attempt, 15)):
+                    return
                 continue
-            else:
-                if has_size:
-                    self._finalize_download(file_info, tmp_file, has_size)
-                break
+
+            if not has_size or self._stop_event.is_set():
+                return
+            # The server may close the connection early without an error: resume from where it stopped
+            if tmp_file.stat().st_size < int(has_size) and attempt < self._number_retries:
+                log.debug(f"{filepath.name}: stream ended early, resuming ({attempt}/{self._number_retries})")
+                continue
+            self._finalize_download(file_info, tmp_file, has_size)
+            return
 
 
     @staticmethod
@@ -1053,7 +1068,8 @@ class Downloader:
 
         url: str = f"https://api.gofile.io/contents/{content_id}?cache=true&sortField=createTime&sortDirection=1"
 
-        if not pathing_count:
+        # "is None": an empty dict passed by the caller must stay shared with it
+        if pathing_count is None:
             pathing_count = {}
 
         if password:
@@ -1301,8 +1317,12 @@ class Manager:
                 if self._stop_event.is_set():
                     break
 
-                line_splitted: list[str] = line.split(" ")
-                source = line_splitted[0].strip()
+                # Any whitespace separates the url and its password, blank lines and # comments are skipped
+                line_parts: list[str] = line.split()
+                if not line_parts or line_parts[0].startswith("#"):
+                    continue
+
+                source = line_parts[0]
                 url = self._normalize_http_url(source)
 
                 if not url:
@@ -1310,8 +1330,8 @@ class Manager:
                     ok = False
                     continue
 
-                password: str | None = self._password if self._password else line_splitted[1].strip() \
-                    if len(line_splitted) > 1 else self._password
+                # The password written on the line wins over the global one
+                password: str | None = line_parts[1] if len(line_parts) > 1 else self._password
                 downloader: Downloader = Downloader(
                     self._root_dir,
                     False, # Disable interactive download when downloading a batch from text file.

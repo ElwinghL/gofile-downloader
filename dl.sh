@@ -27,7 +27,8 @@ if [[ -f .env ]]; then
             continue
         fi
         value="${line#*=}"; value="${value#"${value%%[![:space:]]*}"}"; value="${value%"${value##*[![:space:]]}"}"
-        value="${value#[\"\']}"; value="${value%[\"\']}"
+        # Only a matching pair of quotes is removed, like the Python script does
+        if [[ $value =~ ^\"(.*)\"$ || $value =~ ^\'(.*)\'$ ]]; then value="${BASH_REMATCH[1]}"; fi
         if [[ $key == GF_* && " ${KNOWN//$'\n'/ } " != *" $key "* ]]; then
             err ".env: unknown option $key (typo?), it is ignored"
         fi
