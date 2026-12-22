@@ -103,3 +103,17 @@ uv run ruff check . && uv run ruff format --check .
 uv run python tests/test_download.py
 uv run python tests/test_resize.py
 ```
+
+---
+
+#### Subtitles
+
+`subs.sh` writes a `.srt` in the spoken language next to each video of `downloads/` (VLC loads it on its own), with Whisper running locally on the CPU:
+
+```
+./subs.sh                       # every video of downloads/, medium model
+./subs.sh --model small         # faster, less accurate
+./subs.sh --language en film.mkv
+```
+
+A `.srt` is made again only when it is missing, incomplete (stopped run) or made by a lighter model; subtitles not made by the script are kept. `--force` redoes everything. The first run downloads the model (about 1.5 GB for medium).
