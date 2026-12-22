@@ -4,7 +4,6 @@
 import logging
 import os
 import signal as signal_module
-from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import suppress
 from dataclasses import dataclass
@@ -20,13 +19,11 @@ from signal import SIG_IGN, SIGINT, signal
 from sys import argv, stderr, stdout
 from threading import Event, Lock
 from time import perf_counter, time
-from types import FrameType
-from typing import Any, BinaryIO, NoReturn, TextIO, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, NoReturn, TextIO, cast
 from urllib.parse import ParseResult, urlparse
 
 from requests import RequestException, Response, Session, Timeout
 from requests.adapters import HTTPAdapter
-from requests.structures import CaseInsensitiveDict
 from rich.logging import RichHandler
 from rich.progress import (
     BarColumn,
@@ -37,6 +34,12 @@ from rich.progress import (
     TimeRemainingColumn,
     TransferSpeedColumn,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+    from types import FrameType
+
+    from requests.structures import CaseInsensitiveDict
 
 NEW_LINE: str = "\n" if name != "nt" else "\r\n"
 
@@ -259,7 +262,7 @@ class SegmentedDownload:
             if state["total"] == self._total and self.data_file.stat().st_size == self._total:
                 log.info("Resuming %s", self._name)
                 return state["segments"]
-        except (OSError, ValueError, KeyError, TypeError):
+        except OSError, ValueError, KeyError, TypeError:
             pass
         return []
 

@@ -2,7 +2,7 @@
 
 Timestamps, line durations, model weights, which videos to redo, video discovery.
 Run it with the dependencies of the script:
-uv run --no-project --python 3.13 --with-requirements subtitles.py python tests/test_subtitles.py
+PYTHON_GIL=0 uv run --no-project --python 3.14t --with-requirements subtitles.py python tests/test_subtitles.py
 """
 
 import tempfile

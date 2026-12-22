@@ -3,7 +3,7 @@ name = "gofile-downloader"
 version = "0.1.0"
 description = "Download files from https://gofile.io, fast and resumable, with local Whisper subtitles"
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.14"
 dependencies = [
     "requests>=2.33.1",
     "rich>=15.0.0",

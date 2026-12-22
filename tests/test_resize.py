@@ -2,7 +2,7 @@
 
 The redraw must clear the screen, and only once the bars are shown (before, the screen may hold the interactive
 file list).
-Run it: uv run python tests/test_resize.py
+Run it: uv run python -W error::RuntimeWarning tests/test_resize.py
 """
 
 import fcntl

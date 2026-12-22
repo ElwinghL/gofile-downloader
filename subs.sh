@@ -8,6 +8,7 @@ cd "$(dirname "$(readlink -f "$0")")"
 
 command -v uv >/dev/null || { echo "✗ uv is not installed" >&2; exit 1; }
 
-# Python 3.13 with the GIL: ctranslate2 has no free-threaded build and does its own threading.
+# Free-threaded Python, like the downloader. ctranslate2 doesn't declare itself safe without the GIL, so Python
+# would turn it back on: PYTHON_GIL=0 keeps it off (ctranslate2 computes in its own C++ threads).
 # The dependencies come from the header of subtitles.py, the downloader's environment is untouched.
-exec uv run --no-project --python 3.13 subtitles.py "$@"
+PYTHON_GIL=0 exec uv run --no-project --python 3.14t subtitles.py "$@"

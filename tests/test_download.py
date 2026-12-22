@@ -2,7 +2,7 @@
 
 Checks segmented and single connection downloads, resume, md5, free space, names from the API,
 the list of links and the .env parsing.
-Run it: uv run python tests/test_download.py
+Run it: uv run python -W error::RuntimeWarning tests/test_download.py
 """
 
 import hashlib
@@ -72,7 +72,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             for i in range(a, end, 64 * 1024):
                 self.wfile.write(data[i : min(i + 64 * 1024, end)])
                 time.sleep(server["slow"])
-        except (BrokenPipeError, ConnectionResetError):
+        except BrokenPipeError, ConnectionResetError:
             pass
         if end <= b:
             self.close_connection = True

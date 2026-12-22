@@ -1,6 +1,6 @@
 #! /usr/bin/env python3
 # /// script
-# requires-python = ">=3.11"
+# requires-python = ">=3.14"
 # dependencies = ["faster-whisper>=1.2", "rich>=15.0.0", "av<17"]
 # # av 17 dropped the metadata_errors argument faster-whisper 1.2 passes to av.open
 # ///
@@ -15,15 +15,17 @@ Run it: ./subs.sh [folder or video ...] (defaults to the downloads folder)
 import argparse
 import logging
 import os
-from collections.abc import Iterable, Iterator
 from json import dumps, loads
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import av
 from faster_whisper import WhisperModel
 from rich.logging import RichHandler
 from rich.progress import BarColumn, Progress, TaskID, TextColumn, TimeElapsedColumn, TimeRemainingColumn
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator
 
 VIDEO_EXTENSIONS: frozenset[str] = frozenset({".mkv", ".mp4", ".avi", ".mov", ".webm", ".m4v", ".wmv", ".flv", ".ts"})
 
@@ -86,7 +88,7 @@ def needs_srt(video: Path, model: str) -> str | None:
 
     try:
         state: dict[str, Any] = loads(state_file(video).read_text())
-    except (OSError, ValueError):
+    except OSError, ValueError:
         # Not made by this script (VLSub, a release...): kept
         return None
 
@@ -104,7 +106,7 @@ def duration(video: Path) -> float:
     try:
         with av.open(str(video)) as container:
             return (container.duration or 0) / av.time_base
-    except (OSError, av.FFmpegError):
+    except OSError, av.FFmpegError:
         return 0.0
 
 

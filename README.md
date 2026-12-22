@@ -20,7 +20,9 @@ Fork of [ltsdw/gofile-downloader](https://github.com/ltsdw/gofile-downloader) th
 
 #### Requirements
 
-- **[uv](https://docs.astral.sh/uv/getting-started/installation/)**: it installs Python (3.11 or newer) and the dependencies on the fly, no virtual environment to manage. (If you have pip: `pip install uv`)
+- **[uv](https://docs.astral.sh/uv/getting-started/installation/)**: it installs Python and the dependencies on the fly, no virtual environment to manage. (If you have pip: `pip install uv`)
+
+The project runs on free-threaded Python 3.14, without the GIL (`.python-version`); uv installs it on the first run.
 
 ---
 
@@ -95,9 +97,9 @@ A `.srt` is made again only when it is missing, incomplete (stopped run) or made
 
 ```
 uv run ruff check . --ignore-noqa && uv run ruff format --check .
-uv run python tests/test_download.py
-uv run python tests/test_resize.py
-uv run --no-project --python 3.13 --with-requirements subtitles.py python tests/test_subtitles.py
+uv run python -W error::RuntimeWarning tests/test_download.py
+uv run python -W error::RuntimeWarning tests/test_resize.py
+PYTHON_GIL=0 uv run --no-project --python 3.14t --with-requirements subtitles.py python tests/test_subtitles.py
 ```
 
-ruff runs with every rule enabled and `--ignore-noqa`: no `# noqa` and no `per-file-ignores`: all the code, tests included, follows every rule. The CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs ruff, shellcheck and the tests on Python 3.11 and 3.14 at each push and pull request; on `main` it writes the badges above to the `badges` branch.
+ruff runs with every rule enabled and `--ignore-noqa`: no `# noqa` and no `per-file-ignores`: all the code, tests included, follows every rule. The CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs ruff, shellcheck and the tests on free-threaded Python 3.14 at each push and pull request; a module that would turn the GIL back on fails the tests; on `main` it writes the badges above to the `badges` branch.

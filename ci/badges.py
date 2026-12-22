@@ -7,7 +7,6 @@ Usage: RUFF=<issues> PASSED=<n> TOTAL=<n> python ci/badges.py <folder>
 import json
 import os
 import sys
-import tomllib
 from pathlib import Path
 
 GREEN: str = "brightgreen"
@@ -36,10 +35,10 @@ def tests_badge(passed: str, total: str) -> dict[str, object]:
     return badge("tests", f"{passed}/{total} passed", GREEN if passed == total else RED)
 
 
-def python_badge(pyproject: Path) -> dict[str, object]:
-    """Return the badge of the Python versions the project supports."""
-    requires: str = tomllib.loads(pyproject.read_text())["project"]["requires-python"]
-    return badge("python", requires.replace(">=", "≥ "), "blue")
+def python_badge(python_version: Path) -> dict[str, object]:
+    """Return the badge of the Python the project runs and is tested on, from its .python-version."""
+    version, _, variant = python_version.read_text().strip().partition("+")
+    return badge("python", f"{version} no GIL" if variant == "freethreaded" else version, "blue")
 
 
 def main() -> None:
@@ -49,7 +48,7 @@ def main() -> None:
     badges: dict[str, dict[str, object]] = {
         "ruff": ruff_badge(os.environ.get("RUFF", "")),
         "tests": tests_badge(os.environ.get("PASSED", ""), os.environ.get("TOTAL", "")),
-        "python": python_badge(Path("pyproject.toml")),
+        "python": python_badge(Path(".python-version")),
     }
     for name, data in badges.items():
         (folder / f"{name}.json").write_text(json.dumps(data))

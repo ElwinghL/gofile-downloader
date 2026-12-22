@@ -9,6 +9,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # The only supported Python: free-threaded 3.14 (.python-version), no GIL
+  UV_PYTHON: "3.14t"
+
 jobs:
   checks:
     runs-on: ubuntu-latest
@@ -43,13 +47,11 @@ jobs:
             total=$((total + 1))
             if "$@"; then passed=$((passed + 1)); else echo "::error::failed: $*"; fi
           }
-          # The oldest and the newest Python the downloader supports
-          for py in 3.11 3.14; do
-            check uv run --python "$py" python tests/test_download.py
-            check uv run --python "$py" python tests/test_resize.py
-          done
-          # subtitles.py brings its own dependencies; ctranslate2 wants a Python with the GIL
-          check uv run --no-project --python 3.13 --with-requirements subtitles.py python tests/test_subtitles.py
+          # -W error::RuntimeWarning: a module that would turn the GIL back on fails the test
+          check uv run python -W error::RuntimeWarning tests/test_download.py
+          check uv run python -W error::RuntimeWarning tests/test_resize.py
+          # subtitles.py brings its own dependencies; PYTHON_GIL=0 like subs.sh, ctranslate2 would turn the GIL on
+          check env PYTHON_GIL=0 uv run --no-project --with-requirements subtitles.py python tests/test_subtitles.py
           echo "passed=$passed" >> "$GITHUB_OUTPUT"
           echo "total=$total" >> "$GITHUB_OUTPUT"
           [ "$passed" = "$total" ]
