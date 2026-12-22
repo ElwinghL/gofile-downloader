@@ -237,9 +237,8 @@ def main() -> None:
     )
     # No highlighter: it colors the numbers inside file names (2026, 2.0...), not the names
     handler = RichHandler(console=progress.console, show_path=False, highlighter=NullHighlighter())
-    # The other libraries (faster-whisper, huggingface) only show their warnings, theirs info repeat ours
-    logging.basicConfig(level=logging.WARNING, format="%(message)s", handlers=[handler])
-    log.setLevel(logging.INFO)
+    # faster-whisper and huggingface info logs included: audio length, silences removed, language, downloads
+    logging.basicConfig(level=logging.INFO, format="%(message)s", handlers=[handler])
 
     if weight(args.model) is None:
         log.warning("Unknown weight for the %s model: existing subtitles are only redone if incomplete", args.model)
