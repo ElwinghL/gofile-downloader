@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 
 import av
 from faster_whisper import WhisperModel
+from rich.highlighter import NullHighlighter
 from rich.logging import RichHandler
 from rich.progress import BarColumn, Progress, TaskID, TextColumn, TimeElapsedColumn, TimeRemainingColumn
 
@@ -231,10 +232,14 @@ def main() -> None:
         TextColumn("{task.percentage:>3.0f}%"),
         TimeElapsedColumn(),
         TimeRemainingColumn(),
+        # The silences skipped by the VAD make the position jump: estimate the speed over the whole video
+        speed_estimate_period=24 * 3600,
     )
-    logging.basicConfig(
-        level=logging.INFO, format="%(message)s", handlers=[RichHandler(console=progress.console, show_path=False)]
-    )
+    # No highlighter: it colors the numbers inside file names (2026, 2.0...), not the names
+    handler = RichHandler(console=progress.console, show_path=False, highlighter=NullHighlighter())
+    # The other libraries (faster-whisper, huggingface) only show their warnings, theirs info repeat ours
+    logging.basicConfig(level=logging.WARNING, format="%(message)s", handlers=[handler])
+    log.setLevel(logging.INFO)
 
     if weight(args.model) is None:
         log.warning("Unknown weight for the %s model: existing subtitles are only redone if incomplete", args.model)
@@ -250,7 +255,7 @@ def main() -> None:
         log.info("Every video already has good enough subtitles")
         return
 
-    log.info("%s videos, loading the %s model (downloaded on the first run)", len(videos), args.model)
+    log.info("Videos to do: %s, loading the %s model (downloaded on the first run)", len(videos), args.model)
     # No Nvidia GPU here: int8 on every core keeps the medium model around 2 GB of RAM
     model = WhisperModel(args.model, device="cpu", compute_type="int8", cpu_threads=os.cpu_count() or 4)
 

@@ -24,6 +24,7 @@ from urllib.parse import ParseResult, urlparse
 
 from requests import RequestException, Response, Session, Timeout
 from requests.adapters import HTTPAdapter
+from rich.highlighter import NullHighlighter
 from rich.logging import RichHandler
 from rich.progress import (
     BarColumn,
@@ -1380,7 +1381,12 @@ def main() -> None:
     # uv run doesn't read .env by itself
     load_env_file(Path(__file__).with_name(".env"))
 
-    log.addHandler(RichHandler(console=progress.console, show_path=False, log_time_format="%H:%M:%S"))
+    # No highlighter: it colors the numbers inside file names (2026, 2.0...), not the names
+    log.addHandler(
+        RichHandler(
+            console=progress.console, show_path=False, log_time_format="%H:%M:%S", highlighter=NullHighlighter()
+        )
+    )
     log.setLevel(getenv("GF_LOG_LEVEL", "INFO").upper())
 
     if hasattr(signal_module, "SIGWINCH"):  # no SIGWINCH on Windows
