@@ -1,38 +1,44 @@
 #! /usr/bin/env python3
 
 
+import logging
 import os
-from os import cpu_count, getcwd, getenv, name
+import signal as signal_module
+from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from errno import ENOSPC
-from shutil import disk_usage
-from sys import argv, exit, stdout, stderr
-from typing import Any, Callable, Iterator, NoReturn, TextIO
-from types import FrameType
+from hashlib import md5, sha256
 from itertools import count
-from requests import Session, Response, Timeout, RequestException
+from json import dumps, loads
+from os import cpu_count, getcwd, getenv, name
+from pathlib import Path
+from shutil import disk_usage
+from signal import SIG_IGN, SIGINT, signal
+from sys import argv, exit, stderr, stdout
+from threading import Event, Lock
+from time import perf_counter, time
+from types import FrameType
+from typing import Any, NoReturn, TextIO, cast
+from urllib.parse import ParseResult, urlparse
+
+from requests import RequestException, Response, Session, Timeout
 from requests.adapters import HTTPAdapter
 from requests.structures import CaseInsensitiveDict
-from concurrent.futures import Future, ThreadPoolExecutor, wait
-from json import dumps, loads
-from threading import Event, Lock
-import logging
 from rich.logging import RichHandler
 from rich.progress import (
-    BarColumn, DownloadColumn, Progress, TaskID, TextColumn, TimeRemainingColumn, TransferSpeedColumn
+    BarColumn,
+    DownloadColumn,
+    Progress,
+    TaskID,
+    TextColumn,
+    TimeRemainingColumn,
+    TransferSpeedColumn,
 )
-from hashlib import md5, sha256
-import signal as signal_module
-from signal import signal, SIGINT, SIG_IGN
-from time import perf_counter, time
-from pathlib import Path
-from urllib.parse import urlparse, ParseResult
-from typing import cast
-
 
 NEW_LINE: str = "\n" if name != "nt" else "\r\n"
 
 # Files are never split in segments smaller than this (in bytes)
-MIN_SEGMENT_SIZE: int = 8 * 1024 ** 2
+MIN_SEGMENT_SIZE: int = 8 * 1024**2
 
 # Seconds between two throughput measures when adding connections to a file
 ADAPT_INTERVAL: float = 3.0
@@ -107,7 +113,7 @@ def short_name(filename: str, width: int = 32) -> str:
     :return: the name, cut in the middle if too long.
     """
 
-    return filename if len(filename) <= width else f"{filename[:width // 2 - 1]}…{filename[-(width // 2):]}"
+    return filename if len(filename) <= width else f"{filename[: width // 2 - 1]}…{filename[-(width // 2) :]}"
 
 
 def load_env_file(path: Path) -> None:
@@ -247,7 +253,6 @@ class Downloader:
         # False as soon as something could not be downloaded
         self._ok: bool = True
 
-
     def run(self) -> bool:
         """
         run
@@ -292,7 +297,6 @@ class Downloader:
         self._threaded_downloads()
         return self._ok
 
-
     def _get_response(self, **kwargs: Any) -> Response | None:
         """
         _get_response
@@ -308,7 +312,6 @@ class Downloader:
                 return self._session.get(timeout=self._timeout, **kwargs)
             except Timeout:
                 log.debug(f"Timeout ({attempt}/{self._number_retries}) on {kwargs.get('url')}")
-
 
     def _threaded_downloads(self) -> None:
         """
@@ -335,7 +338,6 @@ class Downloader:
         self._ok = self._ok and not missing
         log.info(f"{self._url}: {len(self._files_info) - missing} of {len(self._files_info)} files downloaded")
 
-
     @staticmethod
     def _create_dirs(dirname: Path) -> None:
         """
@@ -348,7 +350,6 @@ class Downloader:
         """
 
         dirname.mkdir(parents=True, exist_ok=True)
-
 
     @staticmethod
     def _remove_dir(dirname: Path) -> None:
@@ -365,7 +366,6 @@ class Downloader:
             dirname.rmdir()
         except OSError:
             pass
-
 
     def _download_content(self, file_info: dict[str, Any]) -> None:
         """
@@ -416,17 +416,11 @@ class Downloader:
                     part_size = tmp_file.stat().st_size
                     headers = {"Range": f"bytes={part_size}-"}
 
-                has_size: str | None = self._perform_download(
-                    file_info,
-                    url,
-                    tmp_file,
-                    headers,
-                    part_size
-                )
+                has_size: str | None = self._perform_download(file_info, url, tmp_file, headers, part_size)
             except RequestException as e:
                 # A drop in the middle of the transfer raises ConnectionError, not Timeout
                 log.debug(f"Attempt {attempt}/{self._number_retries} failed for {filepath.name}: {e}")
-                if self._stop_event.wait(min(2 ** attempt, 15)):
+                if self._stop_event.wait(min(2**attempt, 15)):
                     return
                 continue
 
@@ -438,7 +432,6 @@ class Downloader:
                 continue
             self._finalize_download(file_info, tmp_file, has_size)
             return
-
 
     @staticmethod
     def _start_overall(file_info: dict[str, Any], size: int, done: int) -> None:
@@ -460,7 +453,6 @@ class Downloader:
         if not file_info.get("size"):
             add_to_overall(size)
         progress.advance(overall, done)
-
 
     def _probe_size(self, url: str) -> int | None:
         """
@@ -489,11 +481,10 @@ class Downloader:
             except RequestException as e:
                 log.debug(f"Probe failed for {url}: {e}")
 
-            if self._stop_event.wait(min(2 ** attempt, 15)):
+            if self._stop_event.wait(min(2**attempt, 15)):
                 return None
 
         return None
-
 
     def _segmented_download(self, file_info: dict[str, Any]) -> bool:
         """
@@ -626,12 +617,15 @@ class Downloader:
                         if segment is None:
                             break
                         with lock:
-                            bars[id(segment)] = (progress.add_task(
-                                f"  {short_name(filepath.name)} [{next(labels)}]", total=segment[1] - segment[0]
-                            ), segment[0])
-                        running[executor.submit(
-                            self._download_segment, url, data_file, segment, total, on_chunk, throttled
-                        )] = segment
+                            bars[id(segment)] = (
+                                progress.add_task(
+                                    f"  {short_name(filepath.name)} [{next(labels)}]", total=segment[1] - segment[0]
+                                ),
+                                segment[0],
+                            )
+                        running[
+                            executor.submit(self._download_segment, url, data_file, segment, total, on_chunk, throttled)
+                        ] = segment
 
                     if not running:
                         break
@@ -658,10 +652,10 @@ class Downloader:
                         log.info(f"{filepath.name}: server throttling, staying at {target} connections")
                     elif rate > best_rate * 1.1 and target < self._connections_per_file:
                         best_rate, target = rate, target + 1
-                        log.debug(f"{filepath.name}: {round(rate / 1024 ** 2, 1)}MB/s, trying {target} connections")
+                        log.debug(f"{filepath.name}: {round(rate / 1024**2, 1)}MB/s, trying {target} connections")
                     else:
                         adaptive = False
-                        log.debug(f"{filepath.name}: {target} connections ({round(rate / 1024 ** 2, 1)}MB/s)")
+                        log.debug(f"{filepath.name}: {target} connections ({round(rate / 1024**2, 1)}MB/s)")
 
         try:
             # If the server refused some of the connections, finish what is left one at a time.
@@ -690,9 +684,10 @@ class Downloader:
 
         data_file.replace(filepath)
         state_file.unlink(missing_ok=True)
-        log.info(f"Done: {filepath.name} ({total} bytes, {round(total / (perf_counter() - start_time) / 1024 ** 2, 1)}MB/s)")
+        log.info(
+            f"Done: {filepath.name} ({total} bytes, {round(total / (perf_counter() - start_time) / 1024**2, 1)}MB/s)"
+        )
         return True
-
 
     def _download_segment(
         self,
@@ -701,7 +696,7 @@ class Downloader:
         segment: list[int],
         total: int,
         on_chunk: Callable[[list[int], int], None],
-        throttled: Event
+        throttled: Event,
     ) -> None:
         """
         _download_segment
@@ -730,7 +725,7 @@ class Downloader:
                         url,
                         headers={"Range": f"bytes={byte_range}", "Accept-Encoding": "identity"},
                         stream=True,
-                        timeout=self._timeout
+                        timeout=self._timeout,
                     ) as response:
                         expected: str = f"bytes {byte_range}/{total}"
 
@@ -753,9 +748,8 @@ class Downloader:
                 # Only consecutive attempts without any progress count as failures
                 failures = 0 if segment[0] > before else failures + 1
 
-                if segment[0] < segment[1] and self._stop_event.wait(min(2 ** failures, 15)):
+                if segment[0] < segment[1] and self._stop_event.wait(min(2**failures, 15)):
                     return
-
 
     @staticmethod
     def _should_skip_download(filepath: Path, size: int | None) -> bool:
@@ -779,7 +773,6 @@ class Downloader:
         log.info(f"{filepath} already exist, skipping")
         return True
 
-
     def _verify_md5(self, file_info: dict[str, Any], downloaded: Path) -> bool:
         """
         _verify_md5
@@ -799,7 +792,7 @@ class Downloader:
 
         digest = md5(usedforsecurity=False)
         with open(downloaded, "rb") as f:
-            while chunk := f.read(8 * 1024 ** 2):
+            while chunk := f.read(8 * 1024**2):
                 digest.update(chunk)
 
         if digest.hexdigest() == expected.lower():
@@ -810,7 +803,6 @@ class Downloader:
         downloaded.unlink(missing_ok=True)
         self._ok = False
         return False
-
 
     def _perform_download(
         self,
@@ -861,11 +853,10 @@ class Downloader:
                 tmp_file,
                 part_size,
                 float(has_size),
-                cast(str, file_info["filename"])
+                cast(str, file_info["filename"]),
             )
 
             return has_size
-
 
     @staticmethod
     def _is_valid_response(status_code: int, part_size: int) -> bool:
@@ -887,7 +878,6 @@ class Downloader:
             return status_code == 206
         return False
 
-
     @staticmethod
     def _extract_file_size(headers: CaseInsensitiveDict[str], part_size: int) -> str | None:
         """
@@ -903,21 +893,13 @@ class Downloader:
         content_length: str | None = headers.get("Content-Length")
         content_range: str | None = headers.get("Content-Range")
         has_size: str | None = (
-            content_length if part_size == 0
-            else content_range.split("/")[-1] if content_range
-            else None
+            content_length if part_size == 0 else content_range.split("/")[-1] if content_range else None
         )
 
         return has_size
 
-
     def _write_chunks(
-        self,
-        chunks: Iterator[Any],
-        tmp_file: Path,
-        part_size: int,
-        total_size: float,
-        filename: str
+        self, chunks: Iterator[Any], tmp_file: Path, part_size: int, total_size: float, filename: str
     ) -> None:
         """
         _write_chunks
@@ -946,7 +928,6 @@ class Downloader:
         finally:
             progress.remove_task(bar)
 
-
     def _finalize_download(self, file_info: dict[str, Any], tmp_file: Path, has_size: str) -> None:
         """
         _finalize_download
@@ -968,7 +949,6 @@ class Downloader:
                 f"{file_info['filename']} is incomplete ({tmp_file.stat().st_size} of {has_size} bytes), "
                 f"run the script again to resume it"
             )
-
 
     def _register_file(self, file_index: count, filepath: Path, remote: dict[str, Any]) -> None:
         """
@@ -998,7 +978,6 @@ class Downloader:
             "size": remote.get("size"),
             "md5": remote.get("md5"),
         }
-
 
     @staticmethod
     def _resolve_naming_collision(
@@ -1039,14 +1018,13 @@ class Downloader:
 
         return filepath
 
-
     def _build_content_tree_structure(
         self,
         parent_dir: Path,
         content_id: str,
         password: str | None = None,
         pathing_count: dict[str, int] | None = None,
-        file_index: count = count(start=0, step=1)
+        file_index: count | None = None,
     ) -> None:
         """
         _build_content_tree_structure
@@ -1072,6 +1050,10 @@ class Downloader:
         if pathing_count is None:
             pathing_count = {}
 
+        # A default count() would be shared by every Downloader
+        if file_index is None:
+            file_index = count()
+
         if password:
             url = f"{url}&password={password}"
 
@@ -1080,13 +1062,7 @@ class Downloader:
         account_token: str = auth_header.replace("Bearer ", "") if auth_header else ""
         wt: str = generate_website_token(user_agent, account_token)
 
-        response: Response | None = self._get_response(
-            url=url,
-            headers={
-                "X-Website-Token": wt,
-                "X-BL": "en-US"
-            }
-        )
+        response: Response | None = self._get_response(url=url, headers={"X-Website-Token": wt, "X-BL": "en-US"})
         try:
             json_response: dict[str, Any] = {} if not response else response.json()
         except ValueError:
@@ -1135,7 +1111,6 @@ class Downloader:
                 filepath: Path = self._resolve_naming_collision(pathing_count, absolute_path, child["name"])
                 self._register_file(file_index, filepath, child)
 
-
     def _print_list_files(self) -> None:
         """
         _print_list_files
@@ -1146,22 +1121,18 @@ class Downloader:
         """
 
         MAX_FILENAME_CHARACTERS: int = 100
-        width: int = max(len(f"[{v}] -> ") for v in self._files_info.keys())
+        width: int = max(len(f"[{v}] -> ") for v in self._files_info)
 
-        for (k, v) in self._files_info.items():
+        for k, v in self._files_info.items():
             # Trim the filepath if it's too long
             filepath: str = str(cast(Path, v["path"]) / v["filename"])
-            filepath = f"...{filepath[-MAX_FILENAME_CHARACTERS:]}" \
-                if len(filepath) > MAX_FILENAME_CHARACTERS \
-                else filepath
-
-            text: str =  f"{f'[{k}] -> '.ljust(width)}{filepath}"
-
-            _print(f"{text}{NEW_LINE}"
-                   f"{'-' * len(text)}"
-                   f"{NEW_LINE}"
+            filepath = (
+                f"...{filepath[-MAX_FILENAME_CHARACTERS:]}" if len(filepath) > MAX_FILENAME_CHARACTERS else filepath
             )
 
+            text: str = f"{f'[{k}] -> '.ljust(width)}{filepath}"
+
+            _print(f"{text}{NEW_LINE}{'-' * len(text)}{NEW_LINE}")
 
     def _do_interactive(self, content_dir: Path) -> None:
         """
@@ -1176,13 +1147,10 @@ class Downloader:
         self._print_list_files()
 
         # Ensure only valid index strings are stored.
-        input_list: set[str] = set(input(
-            f"Files to download (Ex: 1 3 7) | or leave empty to download them all"
-            f"{NEW_LINE}"
-            f":: "
-        ).split())
-        input_list = set(self._files_info.keys()) if not input_list \
-                     else input_list & set(self._files_info.keys())
+        input_list: set[str] = set(
+            input(f"Files to download (Ex: 1 3 7) | or leave empty to download them all{NEW_LINE}:: ").split()
+        )
+        input_list = set(self._files_info.keys()) if not input_list else input_list & set(self._files_info.keys())
 
         if not input_list:
             _print(f"Nothing done.{NEW_LINE}")
@@ -1193,7 +1161,6 @@ class Downloader:
 
         for key in keys_to_delete:
             del self._files_info[key]
-
 
 
 class Manager:
@@ -1212,38 +1179,40 @@ class Manager:
 
         # Downloads are I/O bound: defaults to one concurrent download per CPU core, between 2 and 8.
         # shortcut: cores don't measure bandwidth, set GF_MAX_CONCURRENT_DOWNLOADS if GoFile answers 429.
-        self._max_workers: int = int(getenv("GF_MAX_CONCURRENT_DOWNLOADS", min(8, max(2, cpu_count() or 2))))
+        self._max_workers: int = int(getenv("GF_MAX_CONCURRENT_DOWNLOADS", str(min(8, max(2, cpu_count() or 2)))))
         # Maximum connections per file, defaults to 8 (starts at 2), 1 disables the segmented download
-        self._connections_per_file: int = max(1, int(getenv("GF_CONNECTIONS_PER_FILE", 8)))
+        self._connections_per_file: int = max(1, int(getenv("GF_CONNECTIONS_PER_FILE", "8")))
         # Defaults to 5 retries
-        self._number_retries: int = int(getenv("GF_MAX_RETRIES", 5))
+        self._number_retries: int = int(getenv("GF_MAX_RETRIES", "5"))
         # Connection and read timeout, defaults to 15 seconds
-        self._timeout: float = float(getenv("GF_TIMEOUT", 15.0))
+        self._timeout: float = float(getenv("GF_TIMEOUT", "15"))
         self._user_agent: str | None = getenv("GF_USERAGENT")
         self._interactive: bool = getenv("GF_INTERACTIVE") == "1"
         # The number of bytes it should read into memory
-        self._chunk_size: int = int(getenv("GF_CHUNK_SIZE", 2097152))
+        self._chunk_size: int = int(getenv("GF_CHUNK_SIZE", "2097152"))
 
         self._password: str | None = password
         self._url_or_file: str = url_or_file
 
         self._session: Session = Session()
         # Keep enough pooled connections for all the threads (requests defaults to 10)
-        self._session.mount("https://", HTTPAdapter(
-            pool_maxsize=max(10, MAX_CONCURRENT_LINKS * self._max_workers * self._connections_per_file)
-        ))
+        self._session.mount(
+            "https://",
+            HTTPAdapter(pool_maxsize=max(10, MAX_CONCURRENT_LINKS * self._max_workers * self._connections_per_file)),
+        )
         self._stop_event: Event = Event()
         self._root_dir: Path = Path(_root_dir) if _root_dir else Path(getcwd())
 
-        self._session.headers.update({
-            "Accept-Encoding": "gzip",
-            "User-Agent": self._user_agent if self._user_agent else "Mozilla/5.0",
-            "Connection": "keep-alive",
-            "Accept": "*/*",
-            "Origin": "https://gofile.io",
-            "Referer": "https://gofile.io/",
-        })
-
+        self._session.headers.update(
+            {
+                "Accept-Encoding": "gzip",
+                "User-Agent": self._user_agent if self._user_agent else "Mozilla/5.0",
+                "Connection": "keep-alive",
+                "Accept": "*/*",
+                "Origin": "https://gofile.io",
+                "Referer": "https://gofile.io/",
+            }
+        )
 
     @staticmethod
     def _normalize_http_url(value: str) -> str | None:
@@ -1270,7 +1239,6 @@ class Manager:
                 return candidate
 
         return None
-
 
     def _parse_url_or_file(self) -> bool:
         """
@@ -1300,7 +1268,7 @@ class Manager:
                 self._session,
                 url,
                 self._password,
-                self._connections_per_file
+                self._connections_per_file,
             )
 
             return downloader.run()
@@ -1334,7 +1302,7 @@ class Manager:
                 password: str | None = line_parts[1] if len(line_parts) > 1 else self._password
                 downloader: Downloader = Downloader(
                     self._root_dir,
-                    False, # Disable interactive download when downloading a batch from text file.
+                    False,  # Disable interactive download when downloading a batch from text file.
                     self._max_workers,
                     self._number_retries,
                     self._timeout,
@@ -1343,7 +1311,7 @@ class Manager:
                     self._session,
                     url,
                     password,
-                    self._connections_per_file
+                    self._connections_per_file,
                 )
 
                 futures[executor.submit(downloader.run)] = url
@@ -1354,7 +1322,6 @@ class Manager:
             ok = ok and not future.exception() and future.result()
 
         return ok and not self._stop_event.is_set()
-
 
     def run(self) -> bool:
         """
@@ -1367,12 +1334,10 @@ class Manager:
 
         signal(SIGINT, self._handle_sigint)
         log.info(
-            f"Starting: {self._max_workers} files at once, "
-            f"up to {self._connections_per_file} connections per file"
+            f"Starting: {self._max_workers} files at once, up to {self._connections_per_file} connections per file"
         )
         self._set_account_access_token(getenv("GF_TOKEN"))
         return self._parse_url_or_file()
-
 
     def _set_account_access_token(self, token: str | None = None) -> None:
         """
@@ -1397,11 +1362,8 @@ class Manager:
             try:
                 response = self._session.post(
                     "https://api.gofile.io/accounts",
-                    headers={
-                        "X-Website-Token": wt,
-                        "X-BL": "en-US"
-                    },
-                    timeout=self._timeout
+                    headers={"X-Website-Token": wt, "X-BL": "en-US"},
+                    timeout=self._timeout,
                 ).json()
             except (RequestException, ValueError) as e:
                 log.debug(f"Account creation attempt failed: {e}")
@@ -1415,7 +1377,6 @@ class Manager:
         self._session.cookies.set("Cookie", f"accountToken={response['data']['token']}")
         self._session.headers.update({"Authorization": f"Bearer {response['data']['token']}"})
 
-
     def _stop(self) -> None:
         """
         _stop
@@ -1427,7 +1388,6 @@ class Manager:
 
         log.warning("Stopping, please wait...")
         self._stop_event.set()
-
 
     def _handle_sigint(self, _: int, __: FrameType | None) -> None:
         """
@@ -1478,7 +1438,8 @@ if __name__ == "__main__":
         # Exit code 1 when something was not downloaded, for scripts and cron jobs
         exit(0 if ok else 1)
     else:
-        die(f"Usage:"
+        die(
+            f"Usage:"
             f"{NEW_LINE}"
             f"python gofile-downloader.py https://gofile.io/d/contentid"
             f"{NEW_LINE}"
@@ -1486,4 +1447,3 @@ if __name__ == "__main__":
             f"{NEW_LINE}"
             f"GF_PASSWORD=password python gofile-downloader.py https://gofile.io/d/contentid"
         )
-

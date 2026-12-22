@@ -8,3 +8,12 @@ dependencies = [
     "requests>=2.33.1",
     "rich>=15.0.0",
 ]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.17.8",
+]
+
+[tool.ruff]
+# The code already uses lines up to 120 characters
+line-length = 120

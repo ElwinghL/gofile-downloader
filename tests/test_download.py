@@ -3,10 +3,20 @@ Downloads from a local HTTP server and checks the results: segmented and single 
 resume, md5, names from the API, the list of links and the .env parsing.
 Run it: uv run python tests/test_download.py
 """
-import hashlib, http.server, importlib.util, logging, os, re, sys, tempfile, threading, time
+
+import hashlib
+import http.server
+import importlib.util
+import logging
+import os
+import re
+import tempfile
+import threading
+import time
 from collections import namedtuple
 from pathlib import Path
 from threading import Event
+
 from requests import Session
 
 SCRIPT = Path(__file__).resolve().parent.parent / "gofile-downloader.py"
@@ -17,7 +27,7 @@ gd.MIN_SEGMENT_SIZE = 512 * 1024
 gd.ADAPT_INTERVAL = 0.3
 logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(message)s")
 
-data = os.urandom(6 * 1024 ** 2 + 3)
+data = os.urandom(6 * 1024**2 + 3)
 good = hashlib.md5(data).hexdigest()
 server = {"slow": 0.0, "drops": 0}
 
@@ -25,7 +35,8 @@ server = {"slow": 0.0, "drops": 0}
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
-    def log_message(self, *_): pass
+    def log_message(self, *_):
+        pass
 
     def do_GET(self):
         m = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range", ""))
@@ -42,7 +53,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             end = a + (b + 1 - a) // 2
         try:
             for i in range(a, end, 64 * 1024):
-                self.wfile.write(data[i:min(i + 64 * 1024, end)])
+                self.wfile.write(data[i : min(i + 64 * 1024, end)])
                 time.sleep(server["slow"])
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -124,8 +135,11 @@ assert not leftovers(), leftovers()
 # Two remote folders with the same name are kept apart
 Fake = namedtuple("Fake", "status_code json")
 tree = {
-    "root": {"type": "folder", "name": "root", "children": {
-        "x1": {"type": "folder", "id": "x1"}, "x2": {"type": "folder", "id": "x2"}}},
+    "root": {
+        "type": "folder",
+        "name": "root",
+        "children": {"x1": {"type": "folder", "id": "x1"}, "x2": {"type": "folder", "id": "x2"}},
+    },
     "x1": {"type": "folder", "name": "X", "children": {"f": {"type": "file", "name": "a.txt", "link": url}}},
     "x2": {"type": "folder", "name": "X", "children": {"f": {"type": "file", "name": "a.txt", "link": url}}},
 }
@@ -164,8 +178,8 @@ assert sorted(calls) == [("https://gofile.io/d/a", "pw1"), ("https://gofile.io/d
 
 # .env: only a matching pair of quotes is removed
 env = out / "env"
-env.write_text("GF_T1=\"a b\"\nexport GF_T2='x'\nGF_T3=\"it's\"\nGF_T4=a\"\n# GF_T5=no\n")
+env.write_text('GF_T1="a b"\nexport GF_T2=\'x\'\nGF_T3="it\'s"\nGF_T4=a"\n# GF_T5=no\n')
 gd.load_env_file(env)
-assert [os.environ.get(f"GF_T{i}") for i in range(1, 6)] == ["a b", "x", "it's", "a\"", None]
+assert [os.environ.get(f"GF_T{i}") for i in range(1, 6)] == ["a b", "x", "it's", 'a"', None]
 
 print("ok")

@@ -93,3 +93,13 @@ It exits with code 1 when something could not be downloaded, so it can be used f
 A global bar shows the whole download, with one bar per running connection under it. Logs are printed above the bars; set `GF_LOG_LEVEL=DEBUG` to see retries, HTTP status codes and how many connections each file uses.
 
 Large files are downloaded through several connections, added while the speed increases. An interrupted download resumes where it stopped: run the same command again. Files are checked against the size and md5 given by GoFile when available.
+
+---
+
+#### Development
+
+```
+uv run ruff check . && uv run ruff format --check .
+uv run python tests/test_download.py
+uv run python tests/test_resize.py
+```

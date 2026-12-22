@@ -2,7 +2,12 @@
 Runs the progress bars in a pseudo terminal and resizes it: the redraw must not crash.
 It relies on rich private attributes, so run it after each rich update: uv run python tests/test_resize.py
 """
-import importlib.util, os, signal, sys, time
+
+import importlib.util
+import os
+import signal
+import sys
+import time
 from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent.parent / "gofile-downloader.py"
@@ -32,7 +37,10 @@ def child() -> None:
 
 
 def main() -> None:
-    import fcntl, pty, struct, termios
+    import fcntl
+    import pty
+    import struct
+    import termios
 
     pid, fd = pty.fork()
     if pid == 0:
