@@ -1,7 +1,7 @@
 [project]
 name = "gofile-downloader"
 version = "0.1.0"
-description = "Download files from https://gofile.io"
+description = "Download files from https://gofile.io, fast and resumable, with local Whisper subtitles"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -30,3 +30,5 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # The tests are plain scripts: assert, prints, private access and fixtures values are their job
 "tests/*" = ["S101", "T201", "SLF001", "PLR2004", "INP001", "PT018", "D"]
+# A standalone script run by the CI, not a package
+".github/*" = ["INP001"]

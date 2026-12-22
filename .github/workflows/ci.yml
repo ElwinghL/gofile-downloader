@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    outputs:
+      ruff: ${{ steps.ruff.outputs.issues }}
+      passed: ${{ steps.tests.outputs.passed }}
+      total: ${{ steps.tests.outputs.total }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+
+      # Every check runs even when one fails, so the badges tell the state of all of them
+      - name: ruff
+        id: ruff
+        continue-on-error: true
+        run: |
+          echo "issues=$(uv run ruff check . --output-format json | jq length)" >> "$GITHUB_OUTPUT"
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: shellcheck
+        id: shellcheck
+        continue-on-error: true
+        run: uvx --from shellcheck-py shellcheck dl.sh subs.sh
+
+      - name: tests
+        id: tests
+        continue-on-error: true
+        run: |
+          passed=0 total=0
+          check() {
+            total=$((total + 1))
+            if "$@"; then passed=$((passed + 1)); else echo "::error::failed: $*"; fi
+          }
+          # The oldest and the newest Python the downloader supports
+          for py in 3.11 3.14; do
+            check uv run --python "$py" python tests/test_download.py
+            check uv run --python "$py" python tests/test_resize.py
+          done
+          # subtitles.py brings its own dependencies; ctranslate2 wants a Python with the GIL
+          check uv run --no-project --python 3.13 --with-requirements subtitles.py python tests/test_subtitles.py
+          echo "passed=$passed" >> "$GITHUB_OUTPUT"
+          echo "total=$total" >> "$GITHUB_OUTPUT"
+          [ "$passed" = "$total" ]
+
+      - name: Fail if a check failed
+        if: steps.ruff.outcome != 'success' || steps.shellcheck.outcome != 'success' || steps.tests.outcome != 'success'
+        run: exit 1
+
+  badges:
+    needs: checks
+    # Also after a failure, so the badges show it
+    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10
+
+      - name: Write the badges
+        env:
+          RUFF: ${{ needs.checks.outputs.ruff }}
+          PASSED: ${{ needs.checks.outputs.passed }}
+          TOTAL: ${{ needs.checks.outputs.total }}
+        run: uv run --no-project python .github/badges.py "$RUNNER_TEMP/badges"
+
+      # One commit, replaced each time: the branch only serves the latest badges
+      - name: Push the badges branch
+        working-directory: ${{ runner.temp }}/badges
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q -b badges
+          git add .
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "Badges for ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" badges

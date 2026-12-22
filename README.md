@@ -1,21 +1,26 @@
 # gofile-downloader
 
-Download files from https://gofile.io
+[![CI](https://github.com/ElwinghL/gofile-downloader/actions/workflows/ci.yml/badge.svg)](https://github.com/ElwinghL/gofile-downloader/actions/workflows/ci.yml)
+[![tests](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ElwinghL/gofile-downloader/badges/tests.json)](https://github.com/ElwinghL/gofile-downloader/actions/workflows/ci.yml)
+[![ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ElwinghL/gofile-downloader/badges/ruff.json)](https://docs.astral.sh/ruff/)
+[![python](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/ElwinghL/gofile-downloader/badges/python.json)](pyproject.toml)
+[![license](https://img.shields.io/github/license/ElwinghL/gofile-downloader)](LICENSE)
+
+Download files and folders from https://gofile.io, then write subtitles for the videos.
+
+Fork of [ltsdw/gofile-downloader](https://github.com/ltsdw/gofile-downloader) that adds:
+
+- **Fast downloads**: large files go through several connections, added while the speed increases.
+- **Resume and checks**: an interrupted download resumes where it stopped; files are checked against the size and md5 given by GoFile.
+- **Progress bars**: one bar for the whole download, one per running connection.
+- **`dl.sh`**: checks the `.env` settings, then downloads a list of links (exit code 1 on failure, for cron).
+- **`subs.sh`**: writes `.srt` subtitles for the downloaded videos with Whisper, locally, for VLC.
 
 ---
 
 #### Requirements
 
-- Python version 3.10 or newer.
-- **[uv](https://docs.astral.sh/uv/getting-started/installation/)**: A blazing-fast Python package and project manager. (If you have pip installed, you can use it to install uv: `pip install uv`)
-
----
-
-#### Dependencies
-
-With `uv`, you don't need to manually install dependencies or manage virtual environments. The `uv run` command handles everything automatically on the fly.
-
-_(Optional: If you just want to install the dependencies without running the script, use `uv sync`)_
+- **[uv](https://docs.astral.sh/uv/getting-started/installation/)**: it installs Python (3.11 or newer) and the dependencies on the fly, no virtual environment to manage. (If you have pip: `pip install uv`)
 
 ---
 
@@ -23,49 +28,32 @@ _(Optional: If you just want to install the dependencies without running the scr
 
 ```
 uv run gofile-downloader.py https://gofile.io/d/contentid
-```
-
-If it has password:
-
-```
 uv run gofile-downloader.py https://gofile.io/d/contentid password
 ```
 
-If you have a text file with multiple urls:
-
-```
-https://gofile.io/d/contentid1
-https://gofile.io/d/contentid2
-https://gofile.io/d/contentid3
-https://gofile.io/d/contentid4
-```
-
-```
-uv run gofile-downloader.py my-urls.txt
-```
-
-If you specify a password, it is used for every url of the text file that has no password of its own:
-
-```
-uv run gofile-downloader.py my-urls.txt password
-```
-
-It's possible to provide per link password, separated from the url by spaces; it wins over the global password. Blank lines and lines starting with `#` are skipped.
+A text file of links downloads them all, two at a time:
 
 ```
 https://gofile.io/d/contentid1 password1
 https://gofile.io/d/contentid2
+# a comment
 https://gofile.io/d/contentid3
-https://gofile.io/d/contentid4 password4
 ```
+
+```
+uv run gofile-downloader.py my-urls.txt
+uv run gofile-downloader.py my-urls.txt password
+```
+
+A password on a line wins over the one given on the command line. Blank lines and lines starting with `#` are skipped.
+
+Run the same command again to resume what was stopped; files already complete are skipped.
 
 ---
 
 #### Settings
 
-The script reads its settings from environment variables, or from a `.env` file next to it (loaded by the script itself, with `uv run` as well as `python3`; a variable set in the shell wins over `.env`).
-
-Start from the template, every option is documented there:
+The script reads its settings from environment variables, or from a `.env` file next to it (a variable set in the shell wins over `.env`). Start from the template, every option is documented there:
 
 ```
 cp .env.example .env
@@ -73,26 +61,33 @@ cp .env.example .env
 
 `.env` is ignored by git: it holds your account token, never commit it.
 
+Set `GF_LOG_LEVEL=DEBUG` to see retries, HTTP status codes and how many connections each file uses.
+
 ---
 
 #### Download a list of links
 
-`dl.sh` checks the options of `.env` (typos, invalid numbers, download directory, free space), then downloads every link of `my-urls.txt` (also ignored by git):
+`dl.sh` checks the options of `.env` (typos, invalid numbers, download directory, free space), then downloads every link of `my-urls.txt` (ignored by git):
 
 ```
 ./dl.sh
 ./dl.sh password
 ```
 
-It exits with code 1 when something could not be downloaded, so it can be used from cron.
-
 ---
 
-#### Progress and logs
+#### Subtitles
 
-A global bar shows the whole download, with one bar per running connection under it. Logs are printed above the bars; set `GF_LOG_LEVEL=DEBUG` to see retries, HTTP status codes and how many connections each file uses.
+`subs.sh` writes a `.srt` in the spoken language next to each video of `downloads/`, VLC loads it on its own. Whisper runs on the CPU, on every core, nothing is sent anywhere:
 
-Large files are downloaded through several connections, added while the speed increases. An interrupted download resumes where it stopped: run the same command again. Files are checked against the size and md5 given by GoFile when available.
+```
+./subs.sh                         # every video of downloads/, medium model
+./subs.sh --model small           # faster, less accurate
+./subs.sh --language en film.mkv  # skip the language detection
+./subs.sh --force                 # redo everything
+```
+
+A `.srt` is made again only when it is missing, incomplete (stopped run) or made by a lighter model; subtitles not made by the script are kept. The first run downloads the model (about 1.5 GB for medium).
 
 ---
 
@@ -102,18 +97,7 @@ Large files are downloaded through several connections, added while the speed in
 uv run ruff check . && uv run ruff format --check .
 uv run python tests/test_download.py
 uv run python tests/test_resize.py
+uv run --no-project --python 3.13 --with-requirements subtitles.py python tests/test_subtitles.py
 ```
 
----
-
-#### Subtitles
-
-`subs.sh` writes a `.srt` in the spoken language next to each video of `downloads/` (VLC loads it on its own), with Whisper running locally on the CPU:
-
-```
-./subs.sh                       # every video of downloads/, medium model
-./subs.sh --model small         # faster, less accurate
-./subs.sh --language en film.mkv
-```
-
-A `.srt` is made again only when it is missing, incomplete (stopped run) or made by a lighter model; subtitles not made by the script are kept. `--force` redoes everything. The first run downloads the model (about 1.5 GB for medium).
+ruff runs with every rule enabled. The CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs ruff, shellcheck and the tests on Python 3.11 and 3.14 at each push and pull request; on `main` it writes the badges above to the `badges` branch.

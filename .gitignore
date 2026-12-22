@@ -137,3 +137,4 @@ my-urls.txt
 *.mpart
 *.mpart.json
 *.mpart.json.tmp
+*.srt.tmp
