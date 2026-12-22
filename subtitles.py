@@ -1,6 +1,6 @@
 #! /usr/bin/env python3
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = ["faster-whisper>=1.2", "rich>=15.0.0", "av<17"]
 # # av 17 dropped the metadata_errors argument faster-whisper 1.2 passes to av.open
 # ///
@@ -18,14 +18,12 @@ import os
 from collections.abc import Iterable, Iterator
 from json import dumps, loads
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import av
+from faster_whisper import WhisperModel
 from rich.logging import RichHandler
 from rich.progress import BarColumn, Progress, TaskID, TextColumn, TimeElapsedColumn, TimeRemainingColumn
-
-if TYPE_CHECKING:
-    from faster_whisper import WhisperModel
 
 VIDEO_EXTENSIONS: frozenset[str] = frozenset({".mkv", ".mp4", ".avi", ".mov", ".webm", ".m4v", ".wmv", ".flv", ".ts"})
 
@@ -175,7 +173,7 @@ class Bars:
         self._video = None
 
 
-def transcribe(model: "WhisperModel", model_name: str, video: Path, language: str | None, bars: Bars) -> None:
+def transcribe(model: WhisperModel, model_name: str, video: Path, language: str | None, bars: Bars) -> None:
     """Write the .srt of a video.
 
     It is written aside then renamed, so a better .srt being replaced stays until the new one is complete.
@@ -249,9 +247,6 @@ def main() -> None:
     if not videos:
         log.info("Every video already has good enough subtitles")
         return
-
-    # Imported here: loading it takes a few seconds, not worth it when there is nothing to do
-    from faster_whisper import WhisperModel  # noqa: PLC0415
 
     log.info("%s videos, loading the %s model (downloaded on the first run)", len(videos), args.model)
     # No Nvidia GPU here: int8 on every core keeps the medium model around 2 GB of RAM

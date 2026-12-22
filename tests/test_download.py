@@ -71,12 +71,14 @@ url = f"http://127.0.0.1:{srv.server_port}/f"
 out = Path(tempfile.mkdtemp())
 
 
-def downloader(conns: int = 1, stop: Event | None = None, link: str = url) -> Any:  # noqa: ANN401 - gd is loaded at runtime
+def downloader(conns: int = 1, stop: Event | None = None, link: str = url) -> gd.Downloader:
     settings = gd.Settings(out, 2, 3, 5, 64 * 1024, conns, stop or Event(), Session())
     return gd.Downloader(settings, link)
 
 
-def dl(conns: int, name: str, md5: str | None = None, size: int | None = None, stop: Event | None = None) -> Any:  # noqa: ANN401 - gd is loaded at runtime
+def dl(
+    conns: int, name: str, md5: str | None = None, size: int | None = None, stop: Event | None = None
+) -> gd.Downloader:
     d = downloader(conns, stop)
     d._download_content({"path": out, "filename": name, "link": url, "md5": md5, "size": size})
     return d

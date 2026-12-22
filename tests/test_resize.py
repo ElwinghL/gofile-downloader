@@ -5,15 +5,16 @@ It relies on rich private attributes, so run it after each rich update: uv run p
 
 import fcntl
 import importlib.util
+import logging
 import os
 import pty
 import signal
 import struct
-import sys
 import termios
 import time
 from pathlib import Path
 
+log: logging.Logger = logging.getLogger("test_resize")
 SCRIPT = Path(__file__).resolve().parent.parent / "gofile-downloader.py"
 
 
@@ -43,8 +44,15 @@ def child() -> None:
 def main() -> None:
     pid, fd = pty.fork()
     if pid == 0:
-        # A fresh interpreter, so rich sees the pseudo terminal
-        os.execv(sys.executable, [sys.executable, __file__, "child"])  # noqa: S606
+        # The script is loaded in the child only, so rich sees the pseudo terminal
+        code: int = 1
+        try:
+            child()
+            code = 0
+        except Exception:
+            log.exception("The child failed")
+        finally:
+            os._exit(code)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 60, 0, 0))
     out = b""
     while True:
@@ -66,4 +74,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    child() if sys.argv[1:] == ["child"] else main()
+    main()

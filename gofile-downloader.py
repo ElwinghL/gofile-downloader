@@ -83,11 +83,9 @@ def redraw_on_resize(*_: object) -> None:
     if not progress.live.is_started:
         return
 
-    # shortcut: uses rich private attributes (Live._lock, LiveRender._shape), recheck on a rich major update
-    with progress.live._lock:  # noqa: SLF001
-        progress.live._live_render._shape = None  # noqa: SLF001
-        progress.console.clear()
-        progress.refresh()
+    # The bars are drawn again from the top left corner, below nothing
+    progress.console.clear()
+    progress.refresh()
 
 
 _overall_lock: Lock = Lock()
@@ -580,7 +578,7 @@ class Downloader:
         for attempt in range(1, self._number_retries + 1):
             try:
                 return self._session.get(timeout=self._timeout, **kwargs)
-            except Timeout:  # noqa: PERF203 - a retry loop, one try per network request
+            except Timeout:
                 log.debug("Timeout (%s/%s) on %s", attempt, self._number_retries, kwargs.get("url"))
 
         return None
@@ -1322,7 +1320,7 @@ class Manager:
                     headers={"X-Website-Token": wt, "X-BL": "en-US"},
                     timeout=self._timeout,
                 ).json()
-            except (RequestException, ValueError) as e:  # noqa: PERF203 - a retry loop, one try per request
+            except (RequestException, ValueError) as e:
                 log.debug("Account creation attempt failed: %s", e)
                 continue
             else:
@@ -1360,7 +1358,7 @@ class Manager:
 
 def main() -> None:
     """Download the link or the list of links given on the command line."""
-    if len(argv) < 2:  # noqa: PLR2004 - the script name and the url
+    if not argv[1:]:
         die(
             f"Usage:"
             f"{NEW_LINE}"
