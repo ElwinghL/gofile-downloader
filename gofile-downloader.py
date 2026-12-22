@@ -1,16 +1,26 @@
 #! /usr/bin/env python3
 
 
-from os import getcwd, getenv, name
+import os
+from os import cpu_count, getcwd, getenv, name
+from errno import ENOSPC
+from shutil import disk_usage
 from sys import argv, exit, stdout, stderr
-from typing import Any, Iterator, NoReturn, TextIO
+from typing import Any, Callable, Iterator, NoReturn, TextIO
 from types import FrameType
 from itertools import count
-from requests import Session, Response, Timeout
+from requests import Session, Response, Timeout, RequestException
+from requests.adapters import HTTPAdapter
 from requests.structures import CaseInsensitiveDict
-from concurrent.futures import ThreadPoolExecutor
-from threading import Event
-from hashlib import sha256
+from concurrent.futures import Future, ThreadPoolExecutor, wait
+from json import dumps, loads
+from threading import Event, Lock
+import logging
+from rich.logging import RichHandler
+from rich.progress import (
+    BarColumn, DownloadColumn, Progress, TaskID, TextColumn, TimeRemainingColumn, TransferSpeedColumn
+)
+from hashlib import md5, sha256
 from signal import signal, SIGINT, SIG_IGN
 from time import perf_counter, time
 from pathlib import Path
@@ -20,33 +30,82 @@ from typing import cast
 
 NEW_LINE: str = "\n" if name != "nt" else "\r\n"
 
+# Files are never split in segments smaller than this (in bytes)
+MIN_SEGMENT_SIZE: int = 8 * 1024 ** 2
 
-def has_ansi_support() -> bool:
+# Seconds between two throughput measures when adding connections to a file
+ADAPT_INTERVAL: float = 3.0
+
+# Links from a text file downloaded at the same time
+MAX_CONCURRENT_LINKS: int = 2
+
+log: logging.Logger = logging.getLogger("gofile-downloader")
+
+
+# One global bar, then one bar per running chunk; logs are printed above them
+progress: Progress = Progress(
+    TextColumn("{task.description}", style="bold"),
+    BarColumn(bar_width=None),
+    DownloadColumn(),
+    TransferSpeedColumn(),
+    TimeRemainingColumn(),
+)
+overall: TaskID = progress.add_task("Total", total=None)
+_overall_bytes: int = 0
+_overall_lock: Lock = Lock()
+
+
+def add_to_overall(size: int) -> None:
     """
-    has_ansi_support
+    add_to_overall
 
-    Checks whether the platform support ansi or not.
+    Adds bytes to download to the global bar.
 
-    :return: True if the platform supports it.
+    :param size: number of bytes.
+    :return:
     """
 
-    import os
-    import sys
+    global _overall_bytes
 
-    if not sys.stdout.isatty():
-        return False
-
-    if os.name == "nt":
-        # Not sure, but I think the console on win10+ have default ansi support
-        return sys.getwindowsversion().major >= 10
-
-    # I hope the rest supports it??
-    return True
+    with _overall_lock:
+        _overall_bytes += size
+        progress.update(overall, total=_overall_bytes)
 
 
-# I hope these 100 character are enough for fallback,
-# anyone using win7 still?
-TERMINAL_CLEAR_LINE: str = f"\r{' ' * 100} \r" if not has_ansi_support() else "\033[2K\r"
+def short_name(filename: str, width: int = 32) -> str:
+    """
+    short_name
+
+    Shortens a file name to fit a bar label.
+
+    :param filename: the file name.
+    :param width: maximum number of characters.
+    :return: the name, cut in the middle if too long.
+    """
+
+    return filename if len(filename) <= width else f"{filename[:width // 2 - 1]}…{filename[-(width // 2):]}"
+
+
+def load_env_file(path: Path) -> None:
+    """
+    load_env_file
+
+    Loads KEY=VALUE lines from a .env file, without overriding variables already set,
+    so the settings apply with "python3" as well as "uv run".
+
+    :param path: the .env file.
+    :return:
+    """
+
+    if not path.is_file():
+        return
+
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.removeprefix("export ").split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
 
 
 def _print(msg: str, error: bool = False) -> None:
@@ -79,6 +138,22 @@ def die(msg: str) -> NoReturn:
     exit(-1)
 
 
+def safe_name(remote_name: str) -> str:
+    """
+    safe_name
+
+    Keeps only the last path component of a name given by the API, so it can't leave its directory.
+
+    :param remote_name: a file or folder name from the API.
+    :return: a name usable as a single path component.
+    """
+
+    remote_name = remote_name.replace("\\", "/").split("/")[-1].strip()
+    if name == "nt":
+        remote_name = remote_name.replace(":", "_")
+    return "_" if remote_name in ("", ".", "..") else remote_name
+
+
 def generate_website_token(user_agent: str, account_token: str) -> str:
     """
     generate_website_token
@@ -103,6 +178,7 @@ class Downloader:
         session: Session,
         url: str,
         password: str | None = None,
+        connections_per_file: int = 1,
     ) -> None:
         """
         Downloader
@@ -121,12 +197,13 @@ class Downloader:
         :session: Session object to handle headers, cookies and allowing reuse of resources and TCP connections.
         :url: The content url to download.
         :password: The content password if it's protected.
+        :connections_per_file: Maximum number of simultaneous connections used to download a single file.
         """
 
         # Dictionary to hold information about file and its directories structure
         # {"index": {"path": "", "filename": "", "link": ""}}
         # where the largest index is the top most file
-        self._files_info: dict[str, dict[str, Path | str]] = {}
+        self._files_info: dict[str, dict[str, Any]] = {}
 
         self._max_workers: int = max_workers
         self._number_retries: int = number_retries
@@ -138,26 +215,34 @@ class Downloader:
         self._stop_event: Event = stop_event
         self._root_dir: Path = root_dir
         self._url: str = url
+        self._connections_per_file: int = connections_per_file
+        # False as soon as something could not be downloaded
+        self._ok: bool = True
 
 
-    def run(self) -> None:
+    def run(self) -> bool:
         """
         run
 
         Requests to start downloading files.
 
-        :return:
+        :return: True if every file was downloaded.
         """
 
         try:
             if not self._url.split("/")[-2] == "d":
-                _print(f"The url probably doesn't have an id in it: {self._url}.{NEW_LINE}")
-                return
+                log.error(f"The url probably doesn't have an id in it: {self._url}")
+                return False
 
             content_id: str = self._url.split("/")[-1]
         except IndexError:
-            _print(f"{self._url} doesn't seem a valid url.{NEW_LINE}")
-            return
+            log.error(f"{self._url} doesn't seem a valid url")
+            return False
+
+        # The id becomes a directory name
+        if not content_id.isalnum():
+            log.error(f"{self._url} doesn't seem a valid url")
+            return False
 
         _password: str | None = sha256(self._password.encode()).hexdigest() if self._password else None
         content_dir: Path = self._root_dir / content_id
@@ -170,14 +255,15 @@ class Downloader:
 
         # removes the root content directory if there's no file or subdirectory
         if content_dir.exists() and not any(content_dir.iterdir()) and not self._files_info:
-            _print(f"Empty directory for url: {self._url}, nothing done.{NEW_LINE}")
+            log.warning(f"Empty directory for url: {self._url}, nothing done")
             self._remove_dir(content_dir)
-            return
+            return self._ok
 
         if self._interactive:
             self._do_interactive(content_dir)
 
         self._threaded_downloads()
+        return self._ok
 
 
     def _get_response(self, **kwargs: Any) -> Response | None:
@@ -190,11 +276,11 @@ class Downloader:
         :return: requests.Response or None on requests.Timeout.
         """
 
-        for _ in range(self._number_retries):
+        for attempt in range(1, self._number_retries + 1):
             try:
                 return self._session.get(timeout=self._timeout, **kwargs)
             except Timeout:
-                continue
+                log.debug(f"Timeout ({attempt}/{self._number_retries}) on {kwargs.get('url')}")
 
 
     def _threaded_downloads(self) -> None:
@@ -206,12 +292,21 @@ class Downloader:
         :return:
         """
 
-        with ThreadPoolExecutor(max_workers=self._max_workers) as executor:
-            for item in self._files_info.values():
-                if self._stop_event.is_set():
-                    return
+        add_to_overall(sum(i.get("size") or 0 for i in self._files_info.values()))
+        progress.start()
 
-                executor.submit(self._download_content, item)
+        with ThreadPoolExecutor(max_workers=self._max_workers) as executor:
+            futures: dict[Future, dict[str, Any]] = {
+                executor.submit(self._download_content, item): item for item in self._files_info.values()
+            }
+
+        for future, item in futures.items():
+            if future.exception():
+                log.error(f"Couldn't download {item['filename']}", exc_info=future.exception())
+
+        missing: int = sum(1 for i in self._files_info.values() if not (i["path"] / i["filename"]).is_file())
+        self._ok = self._ok and not missing
+        log.info(f"{self._url}: {len(self._files_info) - missing} of {len(self._files_info)} files downloaded")
 
 
     @staticmethod
@@ -245,7 +340,7 @@ class Downloader:
             pass
 
 
-    def _download_content(self, file_info: dict[str, Path | str]) -> None:
+    def _download_content(self, file_info: dict[str, Any]) -> None:
         """
         _download_content
 
@@ -257,14 +352,32 @@ class Downloader:
 
         filepath: Path = cast(Path, file_info["path"]) / file_info["filename"]
 
-        if self._should_skip_download(filepath):
+        if self._should_skip_download(filepath, file_info.get("size")):
+            progress.advance(overall, file_info.get("size") or 0)
             return
 
         tmp_file: Path = filepath.with_name(filepath.name + ".part")
         url: str = cast(str, file_info["link"])
         headers: dict[str, str] = {}
 
-        for _ in range(self._number_retries):
+        # shortcut: files downloading at the same time each see the same free space, the segmented
+        # download reserves its space with fallocate, the single connection one can still fill the disk.
+        size: int | None = file_info.get("size")
+        part: int = tmp_file.stat().st_size if tmp_file.is_file() else 0
+        if size and disk_usage(filepath.parent).free < size - part:
+            log.error(f"Not enough disk space for {filepath.name} ({size} bytes)")
+            return
+
+        # A ".part" file comes from a single connection download, let it resume that way.
+        if self._connections_per_file > 1 and not tmp_file.is_file():
+            try:
+                if self._segmented_download(file_info):
+                    return
+            except OSError as e:
+                log.error(f"Couldn't download {filepath.name}: {e}")
+                return
+
+        for attempt in range(1, self._number_retries + 1):
             try:
                 part_size: int = 0
 
@@ -280,6 +393,7 @@ class Downloader:
                     part_size
                 )
             except Timeout:
+                log.debug(f"Timeout ({attempt}/{self._number_retries}) while downloading {filepath.name}")
                 continue
             else:
                 if has_size:
@@ -288,25 +402,380 @@ class Downloader:
 
 
     @staticmethod
-    def _should_skip_download(filepath: Path) -> bool:
+    def _start_overall(file_info: dict[str, Any], size: int, done: int) -> None:
+        """
+        _start_overall
+
+        Counts a file in the global bar once its size is known, with the bytes already on disk.
+
+        :param file_info: a dictionary containing file details.
+        :param size: the file size.
+        :param done: bytes already downloaded by a previous run.
+        :return:
+        """
+
+        if file_info.get("in_overall"):
+            return
+
+        file_info["in_overall"] = True
+        if not file_info.get("size"):
+            add_to_overall(size)
+        progress.advance(overall, done)
+
+
+    def _probe_size(self, url: str) -> int | None:
+        """
+        _probe_size
+
+        Asks for a single byte to find out the file size and if the server supports ranges.
+
+        :param url: the file download URL.
+        :return: the file size in bytes, None if the file can't be split.
+        """
+
+        for attempt in range(self._number_retries):
+            try:
+                response: Response | None = self._get_response(
+                    url=url, headers={"Range": "bytes=0-0", "Accept-Encoding": "identity"}, stream=True
+                )
+                if response is None:
+                    return None
+
+                with response:
+                    # Too many connections for now, wait for the other files to release some
+                    if response.status_code not in (429, 503):
+                        total: str = response.headers.get("Content-Range", "").split("/")[-1]
+                        return int(total) if response.status_code == 206 and total.isdigit() else None
+                    log.debug(f"Probe got {response.status_code} for {url}, backing off")
+            except RequestException as e:
+                log.debug(f"Probe failed for {url}: {e}")
+
+            if self._stop_event.wait(min(2 ** attempt, 15)):
+                return None
+
+        return None
+
+
+    def _segmented_download(self, file_info: dict[str, Any]) -> bool:
+        """
+        _segmented_download
+
+        Downloads a single file through several connections, each one fetching its own byte range.
+        The progress is kept in a ".mpart.json" file so an interrupted download can be resumed.
+
+        :param file_info: a dictionary with information about the file to be downloaded.
+        :return: False if the file isn't suitable and must be downloaded with a single connection.
+        """
+
+        filepath: Path = cast(Path, file_info["path"]) / file_info["filename"]
+        url: str = cast(str, file_info["link"])
+        data_file: Path = filepath.with_name(filepath.name + ".mpart")
+        state_file: Path = filepath.with_name(filepath.name + ".mpart.json")
+        tmp_state: Path = filepath.with_name(filepath.name + ".mpart.json.tmp")
+
+        if self._stop_event.is_set():
+            return True
+
+        total: int | None = self._probe_size(url)
+
+        if total is None or total < MIN_SEGMENT_SIZE * 2:
+            log.debug(f"{filepath.name}: no range support or too small, single connection")
+            return False
+
+        # Each segment is [next byte to download, end (exclusive)]
+        segments: list[list[int]] = []
+
+        try:
+            state: dict[str, Any] = loads(state_file.read_text())
+            if state["total"] == total and data_file.stat().st_size == total:
+                segments = state["segments"]
+                log.info(f"Resuming {filepath.name}")
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+        # Starts with 2 connections, run_pass adds more while the throughput increases
+        start: int = min(2, self._connections_per_file)
+
+        if not segments:
+            n: int = max(1, min(start, total // MIN_SEGMENT_SIZE))
+            segments = [[total * i // n, total * (i + 1) // n] for i in range(n)]
+            state_file.unlink(missing_ok=True)
+            with open(data_file, "wb") as f:
+                try:
+                    # Really reserves the space: a full disk fails now and the file is less fragmented
+                    os.posix_fallocate(f.fileno(), 0, total)
+                except AttributeError:
+                    # Windows and macOS: sparse file
+                    f.truncate(total)
+                except OSError as e:
+                    if e.errno == ENOSPC:
+                        f.close()
+                        data_file.unlink(missing_ok=True)
+                        raise
+                    f.truncate(total)
+
+        log.debug(f"{filepath.name}: {total} bytes in {len(segments)} segments")
+
+        lock: Lock = Lock()
+        start_time: float = perf_counter()
+        start_left: int = sum(end - pos for pos, end in segments)
+        last_save: float = start_time
+        # id(segment) -> (bar, first byte of the segment when its bar was created)
+        bars: dict[int, tuple[TaskID, int]] = {}
+        labels: Iterator[int] = count(1)
+        self._start_overall(file_info, total, total - start_left)
+        # Kept open to flush the data written by all the connections
+        data_fd: int = os.open(data_file, os.O_RDWR | getattr(os, "O_BINARY", 0))
+
+        def save_state() -> None:
+            with lock:
+                snapshot: str = dumps({"total": total, "segments": segments})
+            # The bytes counted in the snapshot must be on disk before the state says they are
+            os.fsync(data_fd)
+            # Written aside then renamed, so a crash never leaves a truncated state
+            tmp_state.write_text(snapshot)
+            tmp_state.replace(state_file)
+
+        def on_chunk(segment: list[int], size: int) -> None:
+            nonlocal last_save
+
+            with lock:
+                before: int = segment[0]
+                # A split may have moved the end below the bytes just written, they are the same bytes
+                segment[0] = min(segment[0] + size, segment[1])
+                bar, first = bars[id(segment)]
+                progress.update(bar, completed=segment[0] - first)
+                progress.advance(overall, segment[0] - before)
+                now: float = perf_counter()
+                save: bool = now - last_save > 2
+                if save:
+                    last_save = now
+
+            if save:
+                save_state()
+
+        def split_largest(running: list[list[int]]) -> list[int] | None:
+            # Gives the second half of the largest running segment to a new connection
+            with lock:
+                candidates: list[list[int]] = [s for s in running if s[1] - s[0] >= MIN_SEGMENT_SIZE * 2]
+                if not candidates:
+                    return None
+                segment: list[int] = max(candidates, key=lambda s: s[1] - s[0])
+                new: list[int] = [(segment[0] + segment[1]) // 2, segment[1]]
+                segment[1] = new[0]
+                segments.append(new)
+                bar, first = bars[id(segment)]
+                progress.update(bar, total=segment[1] - first)
+                return new
+
+        def run_pass(target: int, adaptive: bool) -> None:
+            running: dict[Future, list[int]] = {}
+            failed: list[list[int]] = []
+            throttled: Event = Event()
+            best_rate: float = 0.0
+            last_time: float = perf_counter()
+            last_left: int = start_left
+
+            with ThreadPoolExecutor(max_workers=self._connections_per_file) as executor:
+                while not self._stop_event.is_set():
+                    # Keep `target` connections busy: waiting segments first, then split the largest one
+                    while len(running) < target:
+                        busy: list[list[int]] = list(running.values()) + failed
+                        segment: list[int] | None = next(
+                            (s for s in segments if s[0] < s[1] and all(s is not b for b in busy)), None
+                        ) or split_largest(list(running.values()))
+                        if segment is None:
+                            break
+                        with lock:
+                            bars[id(segment)] = (progress.add_task(
+                                f"  {short_name(filepath.name)} [{next(labels)}]", total=segment[1] - segment[0]
+                            ), segment[0])
+                        running[executor.submit(
+                            self._download_segment, url, data_file, segment, total, on_chunk, throttled
+                        )] = segment
+
+                    if not running:
+                        break
+
+                    done, _ = wait(running, timeout=ADAPT_INTERVAL)
+                    for future in done:
+                        segment = running.pop(future)
+                        with lock:
+                            progress.remove_task(bars.pop(id(segment))[0])
+                        if segment[0] < segment[1]:
+                            failed.append(segment)
+
+                    now: float = perf_counter()
+                    if not adaptive or now - last_time < ADAPT_INTERVAL:
+                        continue
+
+                    with lock:
+                        left: int = sum(end - pos for pos, end in segments)
+                    rate: float = (last_left - left) / (now - last_time)
+                    last_time, last_left = now, left
+
+                    if throttled.is_set():
+                        adaptive, target = False, max(1, target - 1)
+                        log.info(f"{filepath.name}: server throttling, staying at {target} connections")
+                    elif rate > best_rate * 1.1 and target < self._connections_per_file:
+                        best_rate, target = rate, target + 1
+                        log.debug(f"{filepath.name}: {round(rate / 1024 ** 2, 1)}MB/s, trying {target} connections")
+                    else:
+                        adaptive = False
+                        log.debug(f"{filepath.name}: {target} connections ({round(rate / 1024 ** 2, 1)}MB/s)")
+
+        try:
+            # If the server refused some of the connections, finish what is left one at a time.
+            for target, adaptive in ((start, self._connections_per_file > start), (1, False)):
+                if self._stop_event.is_set() or not any(pos < end for pos, end in segments):
+                    break
+
+                try:
+                    run_pass(target, adaptive)
+                finally:
+                    save_state()
+        finally:
+            os.close(data_fd)
+            # Bars of the connections still running when stopped
+            for bar, _ in bars.values():
+                progress.remove_task(bar)
+
+        if any(pos < end for pos, end in segments):
+            if not self._stop_event.is_set():
+                log.warning(f"{filepath.name} is incomplete, run the script again to resume it")
+            return True
+
+        if not self._verify_md5(file_info, data_file):
+            state_file.unlink(missing_ok=True)
+            return True
+
+        data_file.replace(filepath)
+        state_file.unlink(missing_ok=True)
+        log.info(f"Done: {filepath.name} ({total} bytes, {round(total / (perf_counter() - start_time) / 1024 ** 2, 1)}MB/s)")
+        return True
+
+
+    def _download_segment(
+        self,
+        url: str,
+        data_file: Path,
+        segment: list[int],
+        total: int,
+        on_chunk: Callable[[list[int], int], None],
+        throttled: Event
+    ) -> None:
+        """
+        _download_segment
+
+        Downloads one byte range, retrying from the last written byte on failure.
+
+        :param url: the file download URL.
+        :param data_file: preallocated file shared by all the segments.
+        :param segment: [next byte to download, end (exclusive)], updated through on_chunk.
+        :param total: expected size of the whole file.
+        :param on_chunk: called after each write with the segment and the number of bytes written.
+        :param throttled: set when the server answers 429 or 503.
+        :return:
+        """
+
+        failures: int = 0
+
+        with open(data_file, "r+b", buffering=0) as f:
+            while segment[0] < segment[1] and failures < self._number_retries:
+                before: int = segment[0]
+                # Read once: a split can lower segment[1] while the request runs
+                byte_range: str = f"{segment[0]}-{segment[1] - 1}"
+
+                try:
+                    with self._session.get(
+                        url,
+                        headers={"Range": f"bytes={byte_range}", "Accept-Encoding": "identity"},
+                        stream=True,
+                        timeout=self._timeout
+                    ) as response:
+                        expected: str = f"bytes {byte_range}/{total}"
+
+                        if response.status_code == 206 and response.headers.get("Content-Range") == expected:
+                            f.seek(segment[0])
+                            for chunk in response.iter_content(chunk_size=self._chunk_size):
+                                if self._stop_event.is_set():
+                                    return
+                                f.write(chunk)
+                                on_chunk(segment, len(chunk))
+                                if segment[0] >= segment[1]:
+                                    break
+                        else:
+                            if response.status_code in (429, 503):
+                                throttled.set()
+                            log.debug(f"Segment {segment[0]}-{segment[1]} got status {response.status_code}")
+                except RequestException as e:
+                    log.debug(f"Segment {segment[0]}-{segment[1]} failed: {e}")
+
+                # Only consecutive attempts without any progress count as failures
+                failures = 0 if segment[0] > before else failures + 1
+
+                if segment[0] < segment[1] and self._stop_event.wait(min(2 ** failures, 15)):
+                    return
+
+
+    @staticmethod
+    def _should_skip_download(filepath: Path, size: int | None) -> bool:
         """
         _should_skip_download
 
-        Checks if a file already exists and has non-zero size.
+        Checks if a file already exists with the size given by the API (or a non-zero size if unknown).
 
         :param filepath: filepath.
+        :param size: expected size from the API, if any.
         :return: True if download should be skipped, False otherwise.
         """
 
-        if filepath.exists() and filepath.stat().st_size > 0:
-            _print(f"{filepath} already exist, skipping.{NEW_LINE}")
+        if not filepath.exists() or filepath.stat().st_size == 0:
+            return False
+
+        if size and filepath.stat().st_size != size:
+            log.warning(f"{filepath} has {filepath.stat().st_size} bytes instead of {size}, downloading it again")
+            return False
+
+        log.info(f"{filepath} already exist, skipping")
+        return True
+
+
+    def _verify_md5(self, file_info: dict[str, Any], downloaded: Path) -> bool:
+        """
+        _verify_md5
+
+        Compares a downloaded file with the md5 given by the API, removing it when they differ.
+
+        :param file_info: a dictionary containing file details.
+        :param downloaded: the downloaded (temporary) file.
+        :return: False if the file is corrupted.
+        """
+
+        expected: str | None = file_info.get("md5")
+
+        if not expected:
+            log.debug(f"{file_info['filename']}: no md5 from the API, not verified")
             return True
+
+        digest = md5(usedforsecurity=False)
+        with open(downloaded, "rb") as f:
+            while chunk := f.read(8 * 1024 ** 2):
+                digest.update(chunk)
+
+        if digest.hexdigest() == expected.lower():
+            log.debug(f"{file_info['filename']}: md5 verified")
+            return True
+
+        log.error(f"{file_info['filename']} is corrupted (md5 mismatch), removed, run the script again")
+        downloaded.unlink(missing_ok=True)
+        self._ok = False
         return False
 
 
     def _perform_download(
         self,
-        file_info: dict[str, Path | str],
+        file_info: dict[str, Any],
         url: str,
         tmp_file: Path,
         headers: dict[str, str],
@@ -331,33 +800,23 @@ class Downloader:
         response: Response | None = self._get_response(url=url, headers=headers, stream=True)
 
         if not response:
-            _print(
-                f"{TERMINAL_CLEAR_LINE}Couldn't download the file, failed to get a response from {url}.{NEW_LINE}"
-            )
+            log.error(f"Couldn't download the file, failed to get a response from {url}")
             return None
 
         with response:
             status_code: int = response.status_code
 
             if not self._is_valid_response(response.status_code, part_size):
-                _print(str(self._session.headers))
-                _print(
-                    f"{TERMINAL_CLEAR_LINE}"
-                    f"Couldn't download the file from {url}.{NEW_LINE}"
-                    f"Status code: {status_code}{NEW_LINE}"
-                )
+                log.error(f"Couldn't download the file from {url} (status code: {status_code})")
                 return None
 
             has_size: str | None = self._extract_file_size(response.headers, part_size)
 
             if not has_size:
-                _print(
-                    f"{TERMINAL_CLEAR_LINE}"
-                    f"Couldn't find the file size from {url}.{NEW_LINE}"
-                    f"Status code: {status_code}{NEW_LINE}"
-                )
+                log.error(f"Couldn't find the file size from {url} (status code: {status_code})")
                 return None
 
+            self._start_overall(file_info, int(has_size), part_size)
             self._write_chunks(
                 response.iter_content(chunk_size=self._chunk_size),
                 tmp_file,
@@ -434,65 +893,22 @@ class Downloader:
         :return:
         """
 
-        start_time: float = perf_counter()
+        bar: TaskID = progress.add_task(f"  {short_name(filename)}", total=total_size, completed=part_size)
 
-        with open(tmp_file, "ab") as f:
-            for i, chunk in enumerate(chunks):
-                if self._stop_event.is_set():
-                    return
+        try:
+            with open(tmp_file, "ab") as f:
+                for chunk in chunks:
+                    if self._stop_event.is_set():
+                        return
 
-                f.write(chunk)
-                self._update_progress(filename, part_size, i, chunk, total_size, start_time)
-
-
-    def _update_progress(
-        self,
-        filename: str,
-        part_size: int,
-        i: int,
-        chunk: bytes,
-        total_size: float,
-        start_time: float
-    ) -> None:
-        """
-        _update_progress
-
-        Calculates and displays download progress and transfer rate.
-
-        :param filename: the name of the file being downloaded.
-        :param part_size: initial file size in bytes.
-        :param i: current iteration number.
-        :param chunk: the downloaded byte chunk.
-        :param total_size: total file size.
-        :param start_time: download start time.
-        :return:
-        """
-
-        progress: float = (part_size + (i * len(chunk))) / total_size * 100
-        rate: float = (i * len(chunk)) / (perf_counter() - start_time)
-
-        unit: str = "B/s"
-        if rate < 1024:
-            unit = "B/s"
-        elif rate < (1024 ** 2):
-            rate /= 1024
-            unit = "KB/s"
-        elif rate < (1024 ** 3):
-            rate /= (1024 ** 2)
-            unit = "MB/s"
-        else:
-            rate /= (1024 ** 3)
-            unit = "GB/s"
-
-        _print(
-            f"{TERMINAL_CLEAR_LINE}"
-            f"Downloading {filename}: {part_size + i * len(chunk)} "
-            f"of {int(total_size)} {round(progress, 1)}% {round(rate, 1)}{unit}"
-        )
+                    f.write(chunk)
+                    progress.advance(bar, len(chunk))
+                    progress.advance(overall, len(chunk))
+        finally:
+            progress.remove_task(bar)
 
 
-    @staticmethod
-    def _finalize_download(file_info: dict[str, Path | str], tmp_file: Path, has_size: str) -> None:
+    def _finalize_download(self, file_info: dict[str, Any], tmp_file: Path, has_size: str) -> None:
         """
         _finalize_download
 
@@ -505,15 +921,17 @@ class Downloader:
         """
 
         if tmp_file.stat().st_size == int(has_size):
-            _print(
-                f"{TERMINAL_CLEAR_LINE}"
-                f"Downloading {file_info['filename']}: {tmp_file.stat().st_size} "
-                f"of {has_size} Done!{NEW_LINE}"
+            if self._verify_md5(file_info, tmp_file):
+                log.info(f"Done: {file_info['filename']} ({has_size} bytes)")
+                tmp_file.replace(cast(Path, file_info["path"]) / file_info["filename"])
+        else:
+            log.warning(
+                f"{file_info['filename']} is incomplete ({tmp_file.stat().st_size} of {has_size} bytes), "
+                f"run the script again to resume it"
             )
-            tmp_file.rename(cast(Path, file_info["path"]) / file_info["filename"])
 
 
-    def _register_file(self, file_index: count, filepath: Path, file_url: str) -> None:
+    def _register_file(self, file_index: count, filepath: Path, remote: dict[str, Any]) -> None:
         """
         _register_file
 
@@ -524,14 +942,22 @@ class Downloader:
                            Acts as a mutable counter local to the parsing thread context.
                            Should not be modified outside this function.
         :param filepath: absolute or relative path to the file on the local filesystem.
-        :param file_url: remote URL link for downloading the file.
+        :param remote: the file as described by the API (link, size and md5).
         :return:
         """
+
+        # Last guard against names escaping the download directory
+        if not filepath.resolve().is_relative_to(self._root_dir.resolve()):
+            log.error(f"Refusing {filepath}: outside of {self._root_dir}")
+            self._ok = False
+            return
 
         self._files_info[str(next(file_index))] = {
             "path": filepath.parent,
             "filename": filepath.name,
-            "link": file_url
+            "link": remote["link"],
+            "size": remote.get("size"),
+            "md5": remote.get("md5"),
         }
 
 
@@ -558,10 +984,10 @@ class Downloader:
         :return: a unique filepath string with a numeric suffix appended if needed.
         """
 
-        filepath: Path = absolute_parent_dir / child_name
+        filepath: Path = absolute_parent_dir / safe_name(child_name)
         filepath_str: str = str(filepath)
 
-        if filepath in pathing_count:
+        if filepath_str in pathing_count:
             pathing_count[filepath_str] += 1
         else:
             pathing_count[filepath_str] = 0
@@ -621,21 +1047,32 @@ class Downloader:
                 "X-BL": "en-US"
             }
         )
-        json_response: dict[str, Any] = {} if not response else response.json()
+        try:
+            json_response: dict[str, Any] = {} if not response else response.json()
+        except ValueError:
+            # An HTML page, from a proxy or an anti-bot check
+            json_response = {}
 
         if not json_response or json_response["status"] != "ok":
-            _print(f"Failed to fetch data response from the {url}.{NEW_LINE}")
+            # Not the url: it carries the password hash
+            log.error(
+                f"Failed to fetch content {content_id} "
+                f"(http: {response.status_code if response is not None else 'no response'}, "
+                f"api: {json_response.get('status')})"
+            )
+            self._ok = False
             return
 
         data: dict[str, Any] = json_response["data"]
 
         if "password" in data and "passwordStatus" in data and data["passwordStatus"] != "passwordOk":
-            _print(f"Password protected link. Please provide the password.{NEW_LINE}")
+            log.error(f"Content {content_id} is password protected, please provide the password")
+            self._ok = False
             return
 
         if data["type"] != "folder":
             filepath: Path = self._resolve_naming_collision(pathing_count, parent_dir, data["name"])
-            self._register_file(file_index, filepath, data["link"])
+            self._register_file(file_index, filepath, data)
             return
 
         folder_name: str = data["name"]
@@ -643,7 +1080,7 @@ class Downloader:
         # Do not create the root directory again when the remote root folder
         # has the same name as the content ID. Otherwise, this would produce:
         # root-directory/<content-id>/<content-id>
-        if parent_dir == self._root_dir / folder_name:
+        if parent_dir == self._root_dir / safe_name(folder_name):
             absolute_path = parent_dir
         else:
             absolute_path: Path = self._resolve_naming_collision(pathing_count, parent_dir, folder_name)
@@ -656,7 +1093,7 @@ class Downloader:
                 self._build_content_tree_structure(absolute_path, child["id"], password, pathing_count, file_index)
             else:
                 filepath: Path = self._resolve_naming_collision(pathing_count, absolute_path, child["name"])
-                self._register_file(file_index, filepath, child["link"])
+                self._register_file(file_index, filepath, child)
 
 
     def _print_list_files(self) -> None:
@@ -733,8 +1170,11 @@ class Manager:
 
         _root_dir: str | None = getenv("GF_DOWNLOAD_DIR")
 
-        # Defaults to 5 concurrent downloads
-        self._max_workers: int = int(getenv("GF_MAX_CONCURRENT_DOWNLOADS", 5))
+        # Downloads are I/O bound: defaults to one concurrent download per CPU core, between 2 and 8.
+        # shortcut: cores don't measure bandwidth, set GF_MAX_CONCURRENT_DOWNLOADS if GoFile answers 429.
+        self._max_workers: int = int(getenv("GF_MAX_CONCURRENT_DOWNLOADS", min(8, max(2, cpu_count() or 2))))
+        # Maximum connections per file, defaults to 8 (starts at 2), 1 disables the segmented download
+        self._connections_per_file: int = max(1, int(getenv("GF_CONNECTIONS_PER_FILE", 8)))
         # Defaults to 5 retries
         self._number_retries: int = int(getenv("GF_MAX_RETRIES", 5))
         # Connection and read timeout, defaults to 15 seconds
@@ -748,6 +1188,10 @@ class Manager:
         self._url_or_file: str = url_or_file
 
         self._session: Session = Session()
+        # Keep enough pooled connections for all the threads (requests defaults to 10)
+        self._session.mount("https://", HTTPAdapter(
+            pool_maxsize=max(10, MAX_CONCURRENT_LINKS * self._max_workers * self._connections_per_file)
+        ))
         self._stop_event: Event = Event()
         self._root_dir: Path = Path(_root_dir) if _root_dir else Path(getcwd())
 
@@ -788,13 +1232,13 @@ class Manager:
         return None
 
 
-    def _parse_url_or_file(self) -> None:
+    def _parse_url_or_file(self) -> bool:
         """
         _parse_url_or_file
 
         Parses a file or a url for possible links.
 
-        :return:
+        :return: True if every link was fully downloaded.
         """
 
         source: str = self._url_or_file.strip()
@@ -815,31 +1259,31 @@ class Manager:
                 self._stop_event,
                 self._session,
                 url,
-                self._password
+                self._password,
+                self._connections_per_file
             )
 
-            downloader.run()
-
-            return
+            return downloader.run()
 
         with open(filepath, "r") as f:
             lines: list[str] = f.readlines()
 
-        # I think it's better to limit this one here, the api may get angry if we starve it.
-        # We may make this a tunable in the future, but for now let it be hardcoded.
-        max_workers: int = self._max_workers if self._max_workers <= 10 else 10
+        # Limited so that the connection pool sized in __init__ is never exceeded.
+        ok: bool = True
+        futures: dict[Future, str] = {}
 
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        with ThreadPoolExecutor(max_workers=MAX_CONCURRENT_LINKS) as executor:
             for line in lines:
                 if self._stop_event.is_set():
-                    return
+                    break
 
                 line_splitted: list[str] = line.split(" ")
                 source = line_splitted[0].strip()
                 url = self._normalize_http_url(source)
 
                 if not url:
-                    _print(f"{source} is not a valid url.")
+                    log.error(f"{source} is not a valid url")
+                    ok = False
                     continue
 
                 password: str | None = self._password if self._password else line_splitted[1].strip() \
@@ -854,25 +1298,36 @@ class Manager:
                     self._stop_event,
                     self._session,
                     url,
-                    password
+                    password,
+                    self._connections_per_file
                 )
 
-                executor.submit(downloader.run)
+                futures[executor.submit(downloader.run)] = url
+
+        for future, url in futures.items():
+            if future.exception():
+                log.error(f"Couldn't download {url}", exc_info=future.exception())
+            ok = ok and not future.exception() and future.result()
+
+        return ok and not self._stop_event.is_set()
 
 
-    def run(self) -> None:
+    def run(self) -> bool:
         """
         run
 
         This method starts the download process after the creation of the Downloader object.
 
-        :return:
+        :return: True if everything was downloaded.
         """
 
         signal(SIGINT, self._handle_sigint)
-        _print(f"Starting, please wait...{NEW_LINE}")
+        log.info(
+            f"Starting: {self._max_workers} files at once, "
+            f"up to {self._connections_per_file} connections per file"
+        )
         self._set_account_access_token(getenv("GF_TOKEN"))
-        self._parse_url_or_file()
+        return self._parse_url_or_file()
 
 
     def _set_account_access_token(self, token: str | None = None) -> None:
@@ -904,12 +1359,13 @@ class Manager:
                     },
                     timeout=self._timeout
                 ).json()
-            except Timeout:
+            except (RequestException, ValueError) as e:
+                log.debug(f"Account creation attempt failed: {e}")
                 continue
             else:
                 break
 
-        if not response and response["status"] != "ok":
+        if not response or response.get("status") != "ok":
             die("Account creation failed!")
 
         self._session.cookies.set("Cookie", f"accountToken={response['data']['token']}")
@@ -925,7 +1381,7 @@ class Manager:
         :return:
         """
 
-        _print(f"{TERMINAL_CLEAR_LINE}Stopping, please wait...{NEW_LINE}")
+        log.warning("Stopping, please wait...")
         self._stop_event.set()
 
 
@@ -956,18 +1412,31 @@ if __name__ == "__main__":
     if argc > 1:
         url_or_file = argv[1]
 
-        if argc > 2:
-            password = argv[2]
+        # uv run doesn't read .env by itself
+        load_env_file(Path(__file__).with_name(".env"))
+
+        log.addHandler(RichHandler(console=progress.console, show_path=False, log_time_format="%H:%M:%S"))
+        log.setLevel(getenv("GF_LOG_LEVEL", "INFO").upper())
+
+        # GF_PASSWORD keeps the password out of the process list and the shell history
+        password = argv[2] if argc > 2 else getenv("GF_PASSWORD")
 
         manager: Manager = Manager(url_or_file=url_or_file, password=password)
 
-        # Run
-        manager.run()
+        try:
+            ok: bool = manager.run()
+        finally:
+            progress.stop()
+
+        # Exit code 1 when something was not downloaded, for scripts and cron jobs
+        exit(0 if ok else 1)
     else:
         die(f"Usage:"
             f"{NEW_LINE}"
             f"python gofile-downloader.py https://gofile.io/d/contentid"
             f"{NEW_LINE}"
             f"python gofile-downloader.py https://gofile.io/d/contentid password"
+            f"{NEW_LINE}"
+            f"GF_PASSWORD=password python gofile-downloader.py https://gofile.io/d/contentid"
         )
 

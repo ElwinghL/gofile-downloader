@@ -61,34 +61,35 @@ https://gofile.io/d/contentid4 password4
 
 ---
 
-#### Environment Variables
+#### Settings
 
-The script behavior can be customized using environment variables. Instead of passing them via your terminal (which changes depending on your OS), you can simply create a `.env` file in the root directory of this project. `uv` will load them automatically.
+The script reads its settings from environment variables, or from a `.env` file next to it (loaded by the script itself, with `uv run` as well as `python3`; a variable set in the shell wins over `.env`).
 
-Create a `.env` file and set your desired configurations:
+Start from the template, every option is documented there:
 
-```env
-# Specify where to download to (the path must exist already)
-GF_DOWNLOAD_DIR="./downloads"
-
-# Toggle manual file selection to download (1 for True)
-GF_INTERACTIVE="1"
-
-# Specify a specific account token
-GF_TOKEN="your_account_token_here"
-
-# Configure the maximum number of concurrent downloads
-GF_MAX_CONCURRENT_DOWNLOADS="5"
-
-# Configure the number of retries on timeout
-GF_MAX_RETRIES="5"
-
-# Configure a timeout for connections (in seconds)
-GF_TIMEOUT="15.0"
-
-# Configure the number of bytes read per chunk
-GF_CHUNK_SIZE="2097152"
-
-# Specify browser user agent (defaults Mozilla/5.0)
-GF_USERAGENT="Mozilla/5.0 (Windows NT 10.0; Win64; x64)..."
 ```
+cp .env.example .env
+```
+
+`.env` is ignored by git: it holds your account token, never commit it.
+
+---
+
+#### Download a list of links
+
+`dl.sh` checks the options of `.env` (typos, invalid numbers, download directory, free space), then downloads every link of `my-urls.txt` (also ignored by git):
+
+```
+./dl.sh
+./dl.sh password
+```
+
+It exits with code 1 when something could not be downloaded, so it can be used from cron.
+
+---
+
+#### Progress and logs
+
+A global bar shows the whole download, with one bar per running connection under it. Logs are printed above the bars; set `GF_LOG_LEVEL=DEBUG` to see retries, HTTP status codes and how many connections each file uses.
+
+Large files are downloaded through several connections, added while the speed increases. An interrupted download resumes where it stopped: run the same command again. Files are checked against the size and md5 given by GoFile when available.

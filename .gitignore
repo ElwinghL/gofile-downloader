@@ -127,3 +127,13 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+
+# Personal files: settings with the account token, link lists with passwords, editor settings
+my-urls.txt
+.vscode/
+
+# Unfinished downloads, when GF_DOWNLOAD_DIR is not set
+*.part
+*.mpart
+*.mpart.json
+*.mpart.json.tmp
