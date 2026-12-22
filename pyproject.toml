@@ -19,6 +19,8 @@ dev = [
 line-length = 120
 
 [tool.ruff.lint]
+# "# noqa" is not used: ruff check always runs with --ignore-noqa (CI, README), so a noqa does nothing and the
+# line stays an error. An exception goes to per-file-ignores below, with its reason.
 # Every rule, minus the ones that conflict with each other or with ruff format
 select = ["ALL"]
 ignore = [

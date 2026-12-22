@@ -18,15 +18,15 @@ jobs:
       total: ${{ steps.tests.outputs.total }}
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
 
       # Every check runs even when one fails, so the badges tell the state of all of them
       - name: ruff
         id: ruff
         continue-on-error: true
         run: |
-          echo "issues=$(uv run ruff check . --output-format json | jq length)" >> "$GITHUB_OUTPUT"
-          uv run ruff check .
+          echo "issues=$(uv run ruff check . --ignore-noqa --output-format json | jq length)" >> "$GITHUB_OUTPUT"
+          uv run ruff check . --ignore-noqa
           uv run ruff format --check .
 
       - name: shellcheck
@@ -67,7 +67,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Write the badges
         env:
