@@ -21,6 +21,7 @@ from rich.progress import (
     BarColumn, DownloadColumn, Progress, TaskID, TextColumn, TimeRemainingColumn, TransferSpeedColumn
 )
 from hashlib import md5, sha256
+import signal as signal_module
 from signal import signal, SIGINT, SIG_IGN
 from time import perf_counter, time
 from pathlib import Path
@@ -51,6 +52,29 @@ progress: Progress = Progress(
     TimeRemainingColumn(),
 )
 overall: TaskID = progress.add_task("Total", total=None)
+
+
+def redraw_on_resize(*_: object) -> None:
+    """
+    redraw_on_resize
+
+    Clears the screen and redraws the bars after a terminal resize, otherwise the old bars wrap
+    and stay on screen as garbage lines.
+
+    :return:
+    """
+
+    # Before the bars start the screen may hold the interactive file list
+    if not progress.live.is_started:
+        return
+
+    # shortcut: uses rich private attributes (Live._lock, LiveRender._shape), recheck on a rich major update
+    with progress.live._lock:
+        progress.live._live_render._shape = None
+        progress.console.clear()
+        progress.refresh()
+
+
 _overall_bytes: int = 0
 _overall_lock: Lock = Lock()
 
@@ -1417,6 +1441,9 @@ if __name__ == "__main__":
 
         log.addHandler(RichHandler(console=progress.console, show_path=False, log_time_format="%H:%M:%S"))
         log.setLevel(getenv("GF_LOG_LEVEL", "INFO").upper())
+
+        if hasattr(signal_module, "SIGWINCH"):  # no SIGWINCH on Windows
+            signal(signal_module.SIGWINCH, redraw_on_resize)
 
         # GF_PASSWORD keeps the password out of the process list and the shell history
         password = argv[2] if argc > 2 else getenv("GF_PASSWORD")
