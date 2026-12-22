@@ -46,6 +46,9 @@ MIN_SEGMENT_SIZE: int = 8 * 1024**2
 # Seconds between two throughput measures when adding connections to a file
 ADAPT_INTERVAL: float = 3.0
 
+# GoFile API, a local server in the tests
+API_URL: str = "https://api.gofile.io"
+
 # Links from a text file downloaded at the same time
 MAX_CONCURRENT_LINKS: int = 2
 
@@ -1076,7 +1079,7 @@ class Downloader:
         :param password: hash of the password, if the content is protected.
         :return: the content, None on error.
         """
-        url: str = f"https://api.gofile.io/contents/{content_id}?cache=true&sortField=createTime&sortDirection=1"
+        url: str = f"{API_URL}/contents/{content_id}?cache=true&sortField=createTime&sortDirection=1"
 
         if password:
             url = f"{url}&password={password}"
@@ -1316,7 +1319,7 @@ class Manager:
         for _ in range(self._number_retries):
             try:
                 response = self._session.post(
-                    "https://api.gofile.io/accounts",
+                    f"{API_URL}/accounts",
                     headers={"X-Website-Token": wt, "X-BL": "en-US"},
                     timeout=self._timeout,
                 ).json()

@@ -1,7 +1,7 @@
 """Write the shields.io badges of the CI, as JSON files, from the results of the checks job.
 
 Run by .github/workflows/ci.yml, which pushes the files to the "badges" branch.
-Usage: RUFF=<issues> PASSED=<n> TOTAL=<n> python .github/badges.py <folder>
+Usage: RUFF=<issues> PASSED=<n> TOTAL=<n> python ci/badges.py <folder>
 """
 
 import json

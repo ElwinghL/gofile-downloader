@@ -1,32 +1,36 @@
-"""
-Runs the progress bars in a pseudo terminal and resizes it: the redraw must not crash.
-It relies on rich private attributes, so run it after each rich update: uv run python tests/test_resize.py
+"""Run the progress bars in a pseudo terminal and resize it.
+
+The redraw must clear the screen, and only once the bars are shown (before, the screen may hold the interactive
+file list).
+Run it: uv run python tests/test_resize.py
 """
 
 import fcntl
-import importlib.util
 import logging
 import os
 import pty
 import signal
 import struct
+import sys
 import termios
 import time
-from pathlib import Path
+
+from support import check, load_script, passed
 
 log: logging.Logger = logging.getLogger("test_resize")
-SCRIPT = Path(__file__).resolve().parent.parent / "gofile-downloader.py"
+
+CLEAR_SCREEN: bytes = b"\x1b[2J"
+RESIZES: tuple[int, ...] = (5, 12)
 
 
 def child() -> None:
-    spec = importlib.util.spec_from_file_location("gd", SCRIPT)
-    gd = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(gd)
+    """Show bars in the pseudo terminal and resize it before and while they run."""
+    gd = load_script("gofile-downloader.py")
     signal.signal(signal.SIGWINCH, gd.redraw_on_resize)
 
-    # Before the bars start, a resize must leave the screen alone
     os.kill(os.getpid(), signal.SIGWINCH)
-    print("BEFORE_START", flush=True)
+    sys.stdout.write("BEFORE_START\n")
+    sys.stdout.flush()
 
     gd.progress.update(gd.overall, total=100)
     gd.progress.start()
@@ -34,14 +38,29 @@ def child() -> None:
     for i in range(20):
         gd.progress.advance(task, 5)
         gd.progress.advance(gd.overall, 5)
-        if i in (5, 12):
+        if i in RESIZES:
             os.kill(os.getpid(), signal.SIGWINCH)
         time.sleep(0.05)
     gd.progress.stop()
-    print("RESIZE_OK", flush=True)
+    sys.stdout.write("RESIZE_OK\n")
+    sys.stdout.flush()
+
+
+def read_all(fd: int) -> bytes:
+    """Read the pseudo terminal until the child closes it."""
+    out: bytes = b""
+    while True:
+        try:
+            data: bytes = os.read(fd, 4096)
+        except OSError:
+            return out
+        if not data:
+            return out
+        out += data
 
 
 def main() -> None:
+    """Run the child in a 60x24 pseudo terminal and check what it drew."""
     pid, fd = pty.fork()
     if pid == 0:
         # The script is loaded in the child only, so rich sees the pseudo terminal
@@ -54,23 +73,14 @@ def main() -> None:
         finally:
             os._exit(code)
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 60, 0, 0))
-    out = b""
-    while True:
-        try:
-            data = os.read(fd, 4096)
-        except OSError:
-            break
-        if not data:
-            break
-        out += data
+    out: bytes = read_all(fd)
     _, status = os.waitpid(pid, 0)
 
-    assert os.waitstatus_to_exitcode(status) == 0, out.decode(errors="replace")
-    assert b"RESIZE_OK" in out, out.decode(errors="replace")
-    before = out.split(b"BEFORE_START")[0]
-    assert b"\x1b[2J" not in before, "screen cleared before the bars started"
-    assert out.count(b"\x1b[2J") == 2, out.count(b"\x1b[2J")
-    print("ok")
+    check(os.waitstatus_to_exitcode(status) == 0, out.decode(errors="replace"))
+    check(b"RESIZE_OK" in out, out.decode(errors="replace"))
+    check(CLEAR_SCREEN not in out.split(b"BEFORE_START")[0], "screen cleared before the bars started")
+    check(out.count(CLEAR_SCREEN) == len(RESIZES), out.count(CLEAR_SCREEN))
+    passed()
 
 
 if __name__ == "__main__":

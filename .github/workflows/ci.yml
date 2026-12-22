@@ -74,7 +74,7 @@ jobs:
           RUFF: ${{ needs.checks.outputs.ruff }}
           PASSED: ${{ needs.checks.outputs.passed }}
           TOTAL: ${{ needs.checks.outputs.total }}
-        run: uv run --no-project python .github/badges.py "$RUNNER_TEMP/badges"
+        run: uv run --no-project python ci/badges.py "$RUNNER_TEMP/badges"
 
       # One commit, replaced each time: the branch only serves the latest badges
       - name: Push the badges branch

@@ -100,4 +100,4 @@ uv run python tests/test_resize.py
 uv run --no-project --python 3.13 --with-requirements subtitles.py python tests/test_subtitles.py
 ```
 
-ruff runs with every rule enabled and `--ignore-noqa`: no `# noqa` in the code, an exception goes to `per-file-ignores` in `pyproject.toml` with its reason. The CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs ruff, shellcheck and the tests on Python 3.11 and 3.14 at each push and pull request; on `main` it writes the badges above to the `badges` branch.
+ruff runs with every rule enabled and `--ignore-noqa`: no `# noqa` and no `per-file-ignores`: all the code, tests included, follows every rule. The CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs ruff, shellcheck and the tests on Python 3.11 and 3.14 at each push and pull request; on `main` it writes the badges above to the `badges` branch.
